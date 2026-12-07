@@ -1018,5 +1018,17 @@
   "Tracks with at least 720p video": "有至少 720p 視訊的軌道",
   "Tracks with H264 codec": "採用 H264 編碼的音軌",
   "Video tracks": "影像軌道",
-  "What's new in LosslessCut?": "LosslessCut 有什麼新功能 ？"
+  "What's new in LosslessCut?": "LosslessCut 有什麼新功能 ？",
+  "Show in folder": "在資料夾中顯示",
+  "Check all": "全選",
+  "Drag to resize. Double click to reset.": "拖曳以調整寬度，按兩下還原。",
+  "Failed to move {{count}} files_other": "有 {{count}} 個檔案移動失敗",
+  "Failed to move files": "移動檔案失敗",
+  "Move": "移動",
+  "Move {{count}} files to {{folder}}? Files with the same name as an existing file will be renamed._other": "要將 {{count}} 個檔案移動到 {{folder}} 嗎？若有同名檔案，移動的檔案會自動改名。",
+  "Move checked files to folder": "將勾選的檔案移動到資料夾",
+  "Moved {{count}} files_other": "已移動 {{count}} 個檔案",
+  "Moving files": "正在移動檔案",
+  "The currently opened file will be closed.": "目前開啟的檔案將會關閉。",
+  "The file is already in this folder": "檔案已在此資料夾中"
 }

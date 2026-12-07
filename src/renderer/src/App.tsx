@@ -66,6 +66,8 @@ import {
 } from './ffmpeg';
 import { shouldCopyStreamByDefault, getAudioStreams, getRealVideoStreams, isAudioDefinitelyNotSupported, willPlayerProperlyHandleVideo, doesPlayerSupportHevcPlayback, getSubtitleStreams, enableVideoTrack, enableAudioTrack, canHtml5PlayerPlayStreams, isMatroska } from './util/streams';
 import { needsHvc1Tag } from './util/metadata';
+import { moveFilesToFolder } from './util/moveFiles';
+import type { MoveFilesResult } from './util/moveFiles';
 import { exportEdlFile, readEdlFile, loadLlcProject, askForEdlImport } from './edlStore';
 import { formatYouTube, getFrameCountRaw, formatTsvHuman } from './edlFormats';
 import {
@@ -905,6 +907,65 @@ function App() {
       return newBatch;
     });
   }, []);
+
+  const moveBatchFilesToFolder = useCallback(async (paths: string[]) => {
+    if (paths.length === 0 || workingRef.current) return;
+
+    const { canceled, filePaths: dirPaths } = await showOpenDialog({ properties: ['openDirectory', 'createDirectory'], defaultPath: lastOpenedPathRef.current!, title: i18n.t('Move checked files to folder') });
+    const destDir = dirPaths[0];
+    if (canceled || destDir == null) return;
+
+    const isOpenFileMoved = filePath != null && paths.includes(filePath);
+    const confirmed = await confirmDialog({
+      focusConfirm: true,
+      description: [
+        i18n.t('Move {{count}} files to {{folder}}? Files with the same name as an existing file will be renamed.', { count: paths.length, folder: destDir }),
+        ...(isOpenFileMoved ? [i18n.t('The currently opened file will be closed.')] : []),
+      ].join(' '),
+      confirmButtonText: i18n.t('Move'),
+    });
+    if (!confirmed) return;
+
+    // The open file can't be moved while it's being played (at least on Windows)
+    if (isOpenFileMoved) {
+      resetState();
+      clearSegments();
+    }
+
+    await withErrorHandling(async () => {
+      const abortController = new AbortController();
+      let result: MoveFilesResult;
+      try {
+        setWorking({ text: i18n.t('Moving files'), abortController });
+        setProgress(0);
+        result = await moveFilesToFolder({ paths, destDir, signal: abortController.signal, onProgress: setProgress });
+      } finally {
+        setWorking(undefined);
+        setProgress(undefined);
+      }
+
+      const movedPaths = new Set(result.moved.map((m) => m.from));
+      setBatchFiles((existing) => existing.filter((f) => !movedPaths.has(f.path)));
+      setSelectedBatchFiles((existing) => existing.filter((path) => !movedPaths.has(path)));
+
+      if (result.failed.length === 0) {
+        showNotification({ icon: 'success', text: i18n.t('Moved {{count}} files', { count: result.moved.length }) });
+        return;
+      }
+
+      const failedList = result.failed.map(({ path, error }) => `${basename(path)}: ${error}`).join('\n');
+      getSwal().ReactSwal.fire({
+        icon: 'warning',
+        title: i18n.t('Moved {{count}} files', { count: result.moved.length }),
+        html: (
+          <div style={{ textAlign: 'left' }}>
+            <div>{i18n.t('Failed to move {{count}} files', { count: result.failed.length })}:</div>
+            <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all', maxHeight: '40vh', overflowY: 'auto', marginTop: '.5em', fontSize: '.9em' }}>{failedList}</div>
+          </div>
+        ),
+      });
+    }, i18n.t('Failed to move files'));
+  }, [clearSegments, confirmDialog, filePath, resetState, setWorking, showNotification, withErrorHandling, workingRef]);
 
   const commonSettings = useMemo(() => {
     const { keyBindings: _keyBindings, ...rest } = allUserSettings.settings;
@@ -2621,6 +2682,7 @@ function App() {
                         closeBatch={closeBatch}
                         onMergeFilesClick={concatBatch}
                         onBatchConvertToSupportedFormatClick={convertFormatBatch}
+                        onMoveFilesClick={moveBatchFilesToFolder}
                         onDrop={handleBatchFilesDrop}
                       />
                     )}
