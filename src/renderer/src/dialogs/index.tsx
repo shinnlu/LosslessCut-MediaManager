@@ -156,6 +156,65 @@ export async function askForFileOpenAction(inputOptions: [OpenFileResponse, stri
   return value;
 }
 
+// Returns the key of the chosen option, or undefined if canceled
+async function askForChoice<T extends string>({ text, options }: { text: ReactNode, options: [T, string][] }) {
+  let value: T | undefined;
+
+  function onClick(key?: T) {
+    value = key;
+    getSwal().Swal.close();
+  }
+
+  await getSwal().ReactSwal.fire({
+    html: (
+      <div style={{ textAlign: 'left' }}>
+        <div style={{ marginBottom: '1em' }}>{text}</div>
+
+        {options.map(([key, optionText]) => (
+          <button type="button" key={key} onClick={() => onClick(key)} className="button-unstyled" style={{ display: 'block', marginBottom: '.5em' }}>
+            <FaArrowRight style={{ color: 'var(--gray-10)', verticalAlign: 'middle' }} /> {optionText}
+          </button>
+        ))}
+
+        <button type="button" onClick={() => onClick()} className="button-unstyled" style={{ display: 'block', marginTop: '.5em' }}>
+          <FaArrowRight style={{ color: dangerColor, verticalAlign: 'middle' }} /> {i18n.t('Cancel')}
+        </button>
+      </div>
+    ),
+    showCancelButton: false,
+    showConfirmButton: false,
+    showCloseButton: false,
+  });
+
+  return value;
+}
+
+export async function askForScanRecordAction({ numCompletedDirs, updatedAt }: { numCompletedDirs: number, updatedAt: string }) {
+  return askForChoice<'load' | 'delete'>({
+    text: i18n.t('This folder has a scan record from {{date}}, with {{count}} completed folders. What do you want to do?', { date: new Date(updatedAt).toLocaleString(), count: numCompletedDirs }),
+    options: [
+      ['load', i18n.t('Load the record and continue (folders that were completed are not scanned again)')],
+      ['delete', i18n.t('Delete the record and scan everything again')],
+    ],
+  });
+}
+
+// When subfolders have scan records from earlier scans of those subfolders
+export async function askForSubfolderScanRecordsAction({ subfolders }: { subfolders: string[] }) {
+  return askForChoice<'load' | 'ignore'>({
+    text: (
+      <>
+        <div>{i18n.t('{{count}} subfolders have scan records from earlier scans. Do you want to load them?', { count: subfolders.length })}</div>
+        <div style={{ marginTop: '.5em', fontSize: '.85em', opacity: 0.7, maxHeight: '20vh', overflowY: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{subfolders.join('\n')}</div>
+      </>
+    ),
+    options: [
+      ['load', i18n.t('Load them (folders that were completed are not scanned again)')],
+      ['ignore', i18n.t('Don\'t load them (scan those subfolders again)')],
+    ],
+  });
+}
+
 export async function showDiskFull() {
   await getSwal().Swal.fire({
     icon: 'error',

@@ -22,7 +22,12 @@ function FileList({ files }: { files: UnsupportedFile[] }) {
   );
 }
 
-export default function ScanUnsupportedResultDialog({ unsupportedFiles, skippedFiles, unreadableFiles, aborted }: ScanResult) {
+export type ScanResultWithRecord = ScanResult & {
+  // Folders that were completed in an earlier scan (from the scan record), and not scanned again
+  numPreviouslyCompletedDirs: number,
+};
+
+export default function ScanUnsupportedResultDialog({ unsupportedFiles, skippedFiles, unreadableFiles, aborted, numPreviouslyCompletedDirs }: ScanResultWithRecord) {
   const { t } = useTranslation();
 
   return (
@@ -30,7 +35,8 @@ export default function ScanUnsupportedResultDialog({ unsupportedFiles, skippedF
       <Dialog.Title>{t('Scan results')}</Dialog.Title>
 
       <UnorderedList>
-        {aborted && <ListItem icon={<FaInfoCircle />}>{t('The scan was aborted, so not all files were checked.')}</ListItem>}
+        {aborted && <ListItem icon={<FaInfoCircle />}>{t('The scan was aborted, so not all files were checked. The completed folders are saved in the scan record, so you can continue later.')}</ListItem>}
+        {numPreviouslyCompletedDirs > 0 && <ListItem icon={<FaInfoCircle />}>{t('{{count}} folders were completed in an earlier scan and were not scanned again. Their results are included.', { count: numPreviouslyCompletedDirs })}</ListItem>}
 
         <ListItem icon={<FaExclamationTriangle />} {...(unsupportedFiles.length > 0 && { iconColor: warningColor })} style={{ fontWeight: 'bold' }}>
           {unsupportedFiles.length > 0

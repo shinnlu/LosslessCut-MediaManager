@@ -68,8 +68,11 @@ import {
 import { shouldCopyStreamByDefault, getAudioStreams, getRealVideoStreams, isAudioDefinitelyNotSupported, willPlayerProperlyHandleVideo, doesPlayerSupportHevcPlayback, getSubtitleStreams, enableVideoTrack, enableAudioTrack, canHtml5PlayerPlayStreams, isMatroska } from './util/streams';
 import { needsHvc1Tag } from './util/metadata';
 import { findUnsupportedFiles, listFilesRecursively } from './util/scanUnsupported';
-import type { ScanResult } from './util/scanUnsupported';
+import type { DirScanResult, UnsupportedFile } from './util/scanUnsupported';
+import { createScanRecord, deleteScanRecord, getFilesToScan, getStoredResults, getSubfoldersWithScanRecord, mergeSubfolderScanRecords, readScanRecord, writeScanRecord } from './util/scanRecord';
+import type { ScanRecord } from './util/scanRecord';
 import ScanUnsupportedResultDialog from './components/ScanUnsupportedResultDialog';
+import type { ScanResultWithRecord } from './components/ScanUnsupportedResultDialog';
 import { moveFilesToFolder } from './util/moveFiles';
 import type { MoveFilesResult } from './util/moveFiles';
 import { exportEdlFile, readEdlFile, loadLlcProject, askForEdlImport } from './edlStore';
@@ -97,7 +100,7 @@ import getSwal, { errorToast, showPlaybackFailedMessage } from './swal';
 import { adjustRate } from './util/rate-calculator';
 import { askExtractFramesAsImages } from './dialogs/extractFrames';
 import type { CleanupChoicesType, OpenFileResponse } from './dialogs';
-import { askForOutDir, askForImportChapters, askForFileOpenAction, showDiskFull, showExportFailedDialog, showConcatFailedDialog, openYouTubeChaptersDialog, showRefuseToOverwrite, showOpenDialog, showMuxNotSupported, promptDownloadMediaUrl, showOutputNotWritable, deleteFiles, mustDisallowVob, toastError } from './dialogs';
+import { askForOutDir, askForImportChapters, askForFileOpenAction, askForScanRecordAction, askForSubfolderScanRecordsAction, showDiskFull, showExportFailedDialog, showConcatFailedDialog, openYouTubeChaptersDialog, showRefuseToOverwrite, showOpenDialog, showMuxNotSupported, promptDownloadMediaUrl, showOutputNotWritable, deleteFiles, mustDisallowVob, toastError } from './dialogs';
 import { openSendReportDialog } from './reporting';
 import { sortSegments, convertSegmentsToChaptersWithGaps, hasAnySegmentOverlap, isDurationValid, getPlaybackAction, getSegmentTags, filterNonMarkers, isInitialSegment } from './segments';
 import type { GenerateMergedOutFileNamesParams, GeneratedOutFileNames } from './util/outputNameTemplate';
@@ -131,7 +134,7 @@ import WhatsNew from './components/WhatsNew';
 import mainApi from './mainApi.js';
 import type { AppEvent } from '../../main/index.js';
 import { appName } from '../../main/common.js';
-import { parse as parsePath, join as pathJoin, basename, dirname } from './util/path';
+import { parse as parsePath, join as pathJoin, basename, dirname, relative } from './util/path';
 
 const { ipcRenderer, webUtils } = window.require('electron');
 const { lstat } = window.require('node:fs/promises');
@@ -2113,6 +2116,53 @@ function App() {
     if (canceled || dirPath == null) return;
 
     await withErrorHandling(async () => {
+      // A record file in the folder remembers which folders were completed, so that they are not scanned again
+      let existingRecord: ScanRecord | undefined;
+      try {
+        existingRecord = await readScanRecord(dirPath);
+      } catch (err) {
+        console.warn('Invalid scan record, starting a new one', err);
+      }
+      let record = createScanRecord();
+      if (existingRecord != null) {
+        const action = await askForScanRecordAction({ numCompletedDirs: Object.keys(existingRecord.completedDirs).length, updatedAt: existingRecord.updatedAt });
+        if (action == null) return;
+        if (action === 'load') record = existingRecord;
+        else await deleteScanRecord(dirPath);
+      }
+
+      // Saving is throttled, and the saves are done one after the other
+      let recordWritable = true;
+      let saveQueue = Promise.resolve();
+      let saveTimer: ReturnType<typeof setTimeout> | undefined;
+      const writeRecord = async () => {
+        // Don't create a record file if nothing was completed (e.g. aborted while reading the folder)
+        if (!recordWritable || Object.keys(record.completedDirs).length === 0) return;
+        try {
+          await writeScanRecord(dirPath, record);
+        } catch (err) {
+          // e.g. a read-only folder. The scan still works, it just can't be continued later
+          recordWritable = false;
+          console.error('Failed to save scan record', err);
+          showNotification({ icon: 'warning', text: i18n.t('Unable to save the scan record in the folder. The scan cannot be continued later.') });
+        }
+      };
+      const saveRecord = async () => {
+        clearTimeout(saveTimer);
+        saveTimer = undefined;
+        saveQueue = saveQueue.then(writeRecord);
+        return saveQueue;
+      };
+      const onDirCompleted = (dir: string, dirResult: DirScanResult) => {
+        const toEntries = (files: UnsupportedFile[]) => files.map(({ path, reason }) => ({ name: basename(path), reason }));
+        record.completedDirs[relative(dirPath, dir)] = {
+          unsupported: toEntries(dirResult.unsupportedFiles),
+          unreadable: toEntries(dirResult.unreadableFiles),
+          skipped: toEntries(dirResult.skippedFiles),
+        };
+        saveTimer ??= setTimeout(() => { saveRecord(); }, 2000);
+      };
+
       const abortController = new AbortController();
       const scanningText = i18n.t('Scanning for unsupported files');
       // If a file takes a while to check, show its name, so the user knows which file holds up the scan
@@ -2138,7 +2188,7 @@ function App() {
       const webContents = remote.getCurrentWebContents();
       webContents.setBackgroundThrottling(false);
 
-      let result: ScanResult;
+      let result: ScanResultWithRecord;
       try {
         setWorking({ text: i18n.t('Reading folder'), abortController });
 
@@ -2149,11 +2199,43 @@ function App() {
         });
         const hevcPlaybackSupported = enableNativeHevc && await hevcPlaybackSupportedPromise;
 
+        // Subfolders that were scanned on their own before have their own records
+        const subfoldersWithRecord = getSubfoldersWithScanRecord(dirPath, dirFilePaths);
+        if (subfoldersWithRecord.length > 0) {
+          const subfolderAction = await askForSubfolderScanRecordsAction({ subfolders: subfoldersWithRecord.map((subfolder) => relative(dirPath, subfolder)) });
+          if (subfolderAction == null) {
+            abortController.abort();
+            abortController.signal.throwIfAborted();
+          }
+          if (subfolderAction === 'load') {
+            const merged = await mergeSubfolderScanRecords(dirPath, record, subfoldersWithRecord);
+            record = merged.record;
+            const { numMerged } = merged;
+            console.log(`Loaded ${numMerged} completed folders from ${subfoldersWithRecord.length} subfolder scan records`);
+          }
+        }
+
+        // Results of the folders that were completed in an earlier scan
+        const numPreviouslyCompletedDirs = Object.keys(record.completedDirs).length;
+        const storedResults = getStoredResults(dirPath, record, new Set(dirFilePaths));
+        const filesToScan = getFilesToScan(dirPath, record, dirFilePaths);
+        console.log(`Scan record: ${numPreviouslyCompletedDirs} folders completed before, ${dirFilePaths.length - filesToScan.length} files not scanned again`);
+
         setWorking({ text: scanningText, abortController });
         setProgress(0);
 
-        result = await findUnsupportedFiles({ filePaths: dirFilePaths, hevcPlaybackSupported, isMasBuild, onProgress: setProgress, onSlowestFileChange, signal: abortController.signal });
+        const newResult = await findUnsupportedFiles({ filePaths: filesToScan, hevcPlaybackSupported, isMasBuild, onProgress: setProgress, onSlowestFileChange, onDirCompleted, signal: abortController.signal });
+
+        result = {
+          ...newResult,
+          unsupportedFiles: [...storedResults.unsupportedFiles, ...newResult.unsupportedFiles],
+          unreadableFiles: [...storedResults.unreadableFiles, ...newResult.unreadableFiles],
+          skippedFiles: [...storedResults.skippedFiles, ...newResult.skippedFiles],
+          numPreviouslyCompletedDirs,
+        };
       } finally {
+        // Also save when aborted, so that the scan can be continued later
+        await saveRecord();
         webContents.setBackgroundThrottling(true);
         clearTimeout(slowFileTimer);
         setWorking(undefined);
