@@ -358,7 +358,7 @@ function App() {
   }, [isFileOpened]);
 
   const {
-    cutSegments, cutSegmentsHistory, createSegmentsFromKeyframes, shuffleSegments, detectBlackScenes, detectSilentScenes, detectSceneChanges, removeSegment, invertAllSegments, fillSegmentsGaps, combineOverlappingSegments, combineSelectedSegments, modifySelectedSegmentTimes, alignSegmentTimesToKeyframes, updateSegOrder, updateSegOrders, reorderSegsByStartTime, addSegment, setCutStart, setCutEnd, labelSegment, splitCurrentSegment, focusSegmentAtCursor, selectSegmentsAtCursor, createNumSegments, createFixedDurationSegments, createFixedByteSizedSegments, createRandomSegments, getSegEstimatedSize, haveInvalidSegs, currentSegIndexSafe, currentCutSeg, inverseCutSegments, clearSegments, clearSegColorCounter, loadCutSegments, setCutTime, setCurrentSegIndex, labelSelectedSegments, deselectAllSegments, selectAllSegments, selectOnlyCurrentSegment, toggleCurrentSegmentSelected, invertSelectedSegments, removeSelectedSegments, selectSegmentsByLabel, selectSegmentsByExpr, selectAllMarkers, mutateSegmentsByExpr, toggleSegmentSelected, selectOnlySegment, selectedSegments, segmentsOrInverse, segmentsToExport, duplicateCurrentSegment, duplicateSegment, updateSegAtIndex, findSegmentsAtCursor, maybeCreateFullLengthSegment, currentCutSegOrWholeTimeline, segColorCounter,
+    cutSegments, cutSegmentsHistory, createSegmentsFromKeyframes, shuffleSegments, detectBlackScenes, detectSilentScenes, detectSceneChanges, removeSegment, invertAllSegments, fillSegmentsGaps, combineOverlappingSegments, combineSelectedSegments, modifySelectedSegmentTimes, alignSegmentTimesToKeyframes, updateSegOrder, updateSegOrders, reorderSegsByStartTime, addSegment, setCutStart, setCutEnd, labelSegment, splitCurrentSegment, focusSegmentAtCursor, selectSegmentsAtCursor, createNumSegments, createFixedDurationSegments, createFixedByteSizedSegments, createRandomSegments, getSegEstimatedSize, haveInvalidSegs, currentSegIndexSafe, currentCutSeg, inverseCutSegments, clearSegments, clearSegColorCounter, loadCutSegments, setCutTime, setCurrentSegIndex, labelSelectedSegments, deselectAllSegments, selectAllSegments, selectOnlyCurrentSegment, toggleCurrentSegmentSelected, invertSelectedSegments, removeSelectedSegments, unfinishedSegments, removeUnfinishedSegments, selectSegmentsByLabel, selectSegmentsByExpr, selectAllMarkers, mutateSegmentsByExpr, toggleSegmentSelected, selectOnlySegment, selectedSegments, segmentsOrInverse, segmentsToExport, duplicateCurrentSegment, duplicateSegment, updateSegAtIndex, findSegmentsAtCursor, maybeCreateFullLengthSegment, currentCutSegOrWholeTimeline, segColorCounter,
   } = useSegments({ filePath, workingRef, setWorking, setProgress, videoStream: activeVideoStream, fileDuration, getRelevantTime, maxLabelLength, checkFileOpened, invertCutSegments, segmentsToChaptersOnly, timecodePlaceholder, parseTimecode, appendFfmpegCommandLog, fileDurationNonZero, mainFileMeta: mainFileMeta?.ffprobeMeta, seekAbs, activeVideoStreamIndex, activeAudioStreamIndexes, handleError, showGenericDialog, simpleMode, ffmpegHwaccel });
 
   const { getEdlFilePath, projectFileSavePath, getProjectFileSavePath } = useSegmentsAutoSave({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, customOutDir, cutSegments });
@@ -741,6 +741,23 @@ function App() {
     }
   }, [cutSegments, seekAbs, setCurrentSegIndex]);
 
+  // The segment being played in a playback mode. Used when the segment can no longer be found at the commanded time,
+  // e.g. because its start was moved past the commanded time while playing
+  const playingSegIdRef = useRef<string>(undefined);
+
+  const getPlayingSegment = useCallback(() => {
+    const segmentAtCursorIndex = findSegmentsAtCursor(commandedTimeRef.current)[0];
+    const segmentAtCursor = segmentAtCursorIndex != null ? cutSegments[segmentAtCursorIndex] : undefined;
+    return segmentAtCursor ?? cutSegments.find((segment) => segment.segId === playingSegIdRef.current && segment.end != null);
+  }, [commandedTimeRef, cutSegments, findSegmentsAtCursor]);
+
+  const seekToPlayingSegment = useCallback((segment: StateSegment) => {
+    playingSegIdRef.current = segment.segId;
+    seekAbs(segment.start);
+    const index = cutSegments.findIndex(({ segId }) => segId === segment.segId);
+    if (index !== -1) setCurrentSegIndex(index);
+  }, [cutSegments, seekAbs, setCurrentSegIndex]);
+
   const togglePlay = useCallback(({ resetPlaybackRate, requestPlaybackMode }: { resetPlaybackRate?: boolean, requestPlaybackMode?: PlaybackMode } | undefined = {}) => {
     setPlaybackMode(requestPlaybackMode);
 
@@ -754,34 +771,31 @@ function App() {
       const selectedSegmentsWithoutMarkers = filterNonMarkers(selectedSegments);
       const selectedSegmentAtCursor = selectedSegmentsWithoutMarkers.find((selectedSegment) => selectedSegment.segId === segmentAtCursorRef.current?.segId);
       const isSomeSegmentAtCursor = selectedSegmentAtCursor != null && commandedTimeRef.current != null && selectedSegmentAtCursor.end != null && selectedSegmentAtCursor.end - commandedTimeRef.current > 0.1;
-      if (!isSomeSegmentAtCursor) { // if a segment is already at cursor, don't do anything
+      if (isSomeSegmentAtCursor) {
+        // if a segment is already at cursor, just remember it as the playing segment
+        playingSegIdRef.current = selectedSegmentAtCursor.segId;
+      } else if (playbackModeRef.current === 'play-selected-segments' || playbackModeRef.current === 'loop-selected-segments') {
         // if no segment at cursor, and looping playback mode, continue looping
-        if (playbackModeRef.current === 'play-selected-segments' || playbackModeRef.current === 'loop-selected-segments') {
-          const firstSelectedSegment = selectedSegmentsWithoutMarkers[0];
-          if (firstSelectedSegment != null) {
-            const index = cutSegments.findIndex((segment) => segment.segId === firstSelectedSegment.segId);
-            if (index !== -1) setCurrentSegIndex(index);
-            seekAbs(firstSelectedSegment.start);
-          }
-        } else if (currentCutSeg != null) {
-          // for all other playback modes, seek to start of current segment
-          seekAbs(currentCutSeg.start);
-        }
+        const firstSelectedSegment = selectedSegmentsWithoutMarkers[0];
+        if (firstSelectedSegment != null) seekToPlayingSegment(firstSelectedSegment);
+      } else if (currentCutSeg != null) {
+        // for all other playback modes, seek to start of current segment
+        seekAbs(currentCutSeg.start);
       }
     }
     play(resetPlaybackRate);
-  }, [setPlaybackMode, playingRef, playbackModeRef, play, pause, selectedSegments, commandedTimeRef, currentCutSeg, cutSegments, setCurrentSegIndex, seekAbs]);
+  }, [setPlaybackMode, playingRef, playbackModeRef, play, pause, selectedSegments, commandedTimeRef, currentCutSeg, seekToPlayingSegment, seekAbs]);
 
   const onTimeUpdate = useCallback<ReactEventHandler<HTMLVideoElement>>((e) => {
     const { currentTime } = e.currentTarget;
     if (playerTime === currentTime) return;
     setPlayerTime(currentTime);
 
-    const segmentsAtCursorIndexes = findSegmentsAtCursor(commandedTimeRef.current);
-    const firstSegmentAtCursorIndex = segmentsAtCursorIndexes[0];
-    const playingSegment = firstSegmentAtCursorIndex != null ? cutSegments[firstSegmentAtCursorIndex] : undefined;
+    const playingSegment = getPlayingSegment();
 
     if (playbackModeRef.current != null && playingRef.current && playingSegment?.end != null) {
+      playingSegIdRef.current = playingSegment.segId;
+
       const nextAction = getPlaybackAction({ playbackMode: playbackModeRef.current, currentTime, playingSegment: { start: playingSegment.start, end: playingSegment.end } });
 
       const exit = () => {
@@ -802,11 +816,7 @@ function App() {
             else if (playbackModeRef.current === 'play-selected-segments') exit();
           }
           const nextSelectedSegment = selectedSegmentsWithoutMarkers[newSelectedSegmentIndex];
-          if (nextSelectedSegment != null) {
-            seekAbs(nextSelectedSegment.start);
-            const newIndex = cutSegments.findIndex((segment) => segment.segId === nextSelectedSegment.segId);
-            if (newIndex !== -1) setCurrentSegIndex(newIndex);
-          }
+          if (nextSelectedSegment != null) seekToPlayingSegment(nextSelectedSegment);
         }
         if (nextAction.seekTo != null) {
           seekAbs(nextAction.seekTo);
@@ -816,7 +826,56 @@ function App() {
         }
       }
     }
-  }, [commandedTimeRef, cutSegments, findSegmentsAtCursor, pause, playbackModeRef, playerTime, playingRef, seekAbs, selectedSegments, setCurrentSegIndex, setPlaybackMode, setPlayerTime]);
+  }, [getPlayingSegment, pause, playbackModeRef, playerTime, playingRef, seekAbs, seekToPlayingSegment, selectedSegments, setPlaybackMode, setPlayerTime]);
+
+  // While playing selected segments, step between the selected segments instead of between frames
+  const shortStepOrJumpSelectedSegment = useCallback((direction: -1 | 1) => {
+    const currentPlaybackMode = playbackModeRef.current;
+    if (!playingRef.current || (currentPlaybackMode !== 'play-selected-segments' && currentPlaybackMode !== 'loop-selected-segments')) {
+      shortStep(direction);
+      return;
+    }
+
+    const selectedSegmentsWithoutMarkers = filterNonMarkers(selectedSegments);
+    if (selectedSegmentsWithoutMarkers.length === 0) return;
+
+    const playingSegment = getPlayingSegment();
+    const index = selectedSegmentsWithoutMarkers.findIndex((selectedSegment) => selectedSegment.segId === playingSegment?.segId);
+
+    const { length } = selectedSegmentsWithoutMarkers;
+    const wantedIndex = index === -1 ? (direction > 0 ? 0 : length - 1) : index + direction;
+    // loop mode wraps around, play-once mode stops at the first/last segment
+    const newIndex = currentPlaybackMode === 'loop-selected-segments'
+      ? (wantedIndex + length) % length
+      : Math.max(0, Math.min(wantedIndex, length - 1));
+
+    const newSegment = selectedSegmentsWithoutMarkers[newIndex];
+    if (newSegment != null) seekToPlayingSegment(newSegment);
+  }, [getPlayingSegment, playbackModeRef, playingRef, seekToPlayingSegment, selectedSegments, shortStep]);
+
+  // When a file has been loaded with unfinished segments (segments without an end time, e.g. from its project file), offer to remove them
+  const unfinishedSegmentsCheckedForFileRef = useRef<string>(undefined);
+  useEffect(() => {
+    if (filePath == null) {
+      unfinishedSegmentsCheckedForFileRef.current = undefined;
+      return;
+    }
+    if (unfinishedSegmentsCheckedForFileRef.current === filePath) return;
+    unfinishedSegmentsCheckedForFileRef.current = filePath;
+
+    const count = unfinishedSegments.length;
+    if (count === 0) return;
+
+    (async () => {
+      const confirmed = await confirmDialog({
+        title: i18n.t('Unfinished segments'),
+        description: i18n.t('This file has {{count}} unfinished segments (segments without an end time). Do you want to remove them?', { count }),
+        confirmButtonText: i18n.t('Remove unfinished segments'),
+        cancelButtonText: i18n.t('Keep'),
+      });
+      if (confirmed) removeUnfinishedSegments();
+    })().catch(console.error);
+  }, [confirmDialog, filePath, removeUnfinishedSegments, unfinishedSegments.length]);
 
   const closeFileWithConfirm = useCallback(async () => {
     if (!isFileOpened || workingRef.current) return;
@@ -2098,8 +2157,8 @@ function App() {
       seekForwardsPercent: () => seekRelPercent(0.01),
       seekBackwardsKeyframe: () => seekClosestKeyframe(-1),
       seekForwardsKeyframe: () => seekClosestKeyframe(1),
-      seekPreviousFrame: () => shortStep(-1),
-      seekNextFrame: () => shortStep(1),
+      seekPreviousFrame: () => shortStepOrJumpSelectedSegment(-1),
+      seekNextFrame: () => shortStepOrJumpSelectedSegment(1),
       jumpPrevSegment: () => jumpSeg({ rel: -1 }),
       jumpSeekPrevSegment: () => jumpSeg({ rel: -1, seek: true }),
       jumpNextSegment: () => jumpSeg({ rel: 1 }),
@@ -2195,6 +2254,7 @@ function App() {
       showIncludeExternalStreamsDialog,
       toggleFullscreenVideo,
       selectAllMarkers,
+      removeUnfinishedSegments,
       selectSegmentsByLabel,
       selectSegmentsByExpr,
       labelSelectedSegments,
@@ -2206,7 +2266,7 @@ function App() {
     };
 
     return ret;
-  }, [togglePlaySelectedSegments, toggleLoopSelectedSegments, pause, timelineToggleComfortZoom, captureSnapshot, captureSnapshotAsCoverArt, captureSnapshotToClipboard, setCutStart, setCutEnd, cleanupFilesDialog, splitCurrentSegment, focusSegmentAtCursor, selectSegmentsAtCursor, increaseRotation, jumpCutStart, jumpCutEnd, jumpTimelineStart, jumpTimelineEnd, batchOpenSelectedFile, closeBatch, addSegment, duplicateCurrentSegment, toggleLastCommands, extractCurrentSegmentFramesAsImages, extractSelectedSegmentsFramesAsImages, reorderSegsByStartTime, invertAllSegments, fillSegmentsGaps, combineOverlappingSegments, combineSelectedSegments, createFixedDurationSegments, createNumSegments, createFixedByteSizedSegments, createRandomSegments, alignSegmentTimesToKeyframes, shuffleSegments, clearSegments, toggleSegmentsList, toggleStreamsSelector, extractAllStreams, convertFormatBatch, concatBatch, toggleCaptureFormat, toggleStripAudio, toggleStripVideo, toggleStripSubtitle, toggleStripThumbnail, toggleStripAll, toggleDarkMode, askStartTimeOffset, deselectAllSegments, selectAllSegments, selectOnlyCurrentSegment, editCurrentSegmentTags, toggleCurrentSegmentSelected, invertSelectedSegments, removeSelectedSegments, tryFixInvalidDuration, tryDecimate, shiftAllSegmentTimes, toggleMuted, copySegmentsToClipboard, handleShowStreamsSelectorClick, openFilesDialog, openDirDialog, toggleSettings, detectBlackScenes, detectSilentScenes, detectSceneChanges, readAllKeyframes, createSegmentsFromKeyframes, toggleWaveformMode, toggleShowThumbnails, toggleShowKeyframes, showIncludeExternalStreamsDialog, toggleFullscreenVideo, selectAllMarkers, selectSegmentsByLabel, selectSegmentsByExpr, labelSelectedSegments, mutateSegmentsByExpr, toggleKeyboardShortcuts, generateOverviewWaveform, checkFileOpened, cutSegments, seekRel, keyboardSeekAccFactor, togglePlay, play, userChangePlaybackRate, goToTimecode, keyboardNormalSeekSpeed, keyboardSeekSpeed2, keyboardSeekSpeed3, seekRelPercent, seekClosestKeyframe, shortStep, jumpSeg, zoomRel, batchFileJump, removeSegment, currentSegIndexSafe, cutSegmentsHistory, labelSegment, onExportPress, userHtml5ifyCurrentFile, toggleKeyframeCut, applyEnabledStreamsFilter, setPlaybackVolume, commandedTimeRef, closeFileWithConfirm, openSendReportDialogWithState]);
+  }, [togglePlaySelectedSegments, toggleLoopSelectedSegments, pause, timelineToggleComfortZoom, captureSnapshot, captureSnapshotAsCoverArt, captureSnapshotToClipboard, setCutStart, setCutEnd, cleanupFilesDialog, splitCurrentSegment, focusSegmentAtCursor, selectSegmentsAtCursor, increaseRotation, jumpCutStart, jumpCutEnd, jumpTimelineStart, jumpTimelineEnd, batchOpenSelectedFile, closeBatch, addSegment, duplicateCurrentSegment, toggleLastCommands, extractCurrentSegmentFramesAsImages, extractSelectedSegmentsFramesAsImages, reorderSegsByStartTime, invertAllSegments, fillSegmentsGaps, combineOverlappingSegments, combineSelectedSegments, createFixedDurationSegments, createNumSegments, createFixedByteSizedSegments, createRandomSegments, alignSegmentTimesToKeyframes, shuffleSegments, clearSegments, toggleSegmentsList, toggleStreamsSelector, extractAllStreams, convertFormatBatch, concatBatch, toggleCaptureFormat, toggleStripAudio, toggleStripVideo, toggleStripSubtitle, toggleStripThumbnail, toggleStripAll, toggleDarkMode, askStartTimeOffset, deselectAllSegments, selectAllSegments, selectOnlyCurrentSegment, editCurrentSegmentTags, toggleCurrentSegmentSelected, invertSelectedSegments, removeSelectedSegments, tryFixInvalidDuration, tryDecimate, shiftAllSegmentTimes, toggleMuted, copySegmentsToClipboard, handleShowStreamsSelectorClick, openFilesDialog, openDirDialog, toggleSettings, detectBlackScenes, detectSilentScenes, detectSceneChanges, readAllKeyframes, createSegmentsFromKeyframes, toggleWaveformMode, toggleShowThumbnails, toggleShowKeyframes, showIncludeExternalStreamsDialog, toggleFullscreenVideo, selectAllMarkers, removeUnfinishedSegments, selectSegmentsByLabel, selectSegmentsByExpr, labelSelectedSegments, mutateSegmentsByExpr, toggleKeyboardShortcuts, generateOverviewWaveform, checkFileOpened, cutSegments, seekRel, keyboardSeekAccFactor, togglePlay, play, userChangePlaybackRate, goToTimecode, keyboardNormalSeekSpeed, keyboardSeekSpeed2, keyboardSeekSpeed3, seekRelPercent, seekClosestKeyframe, shortStepOrJumpSelectedSegment, jumpSeg, zoomRel, batchFileJump, removeSegment, currentSegIndexSafe, cutSegmentsHistory, labelSegment, onExportPress, userHtml5ifyCurrentFile, toggleKeyframeCut, applyEnabledStreamsFilter, setPlaybackVolume, commandedTimeRef, closeFileWithConfirm, openSendReportDialogWithState]);
 
   const getKeyboardAction = useCallback((action: MainKeyboardAction) => mainActions[action], [mainActions]);
 
@@ -2660,6 +2720,7 @@ function App() {
                         onDuplicateSegmentClick={duplicateSegment}
                         removeSegment={removeSegment}
                         onRemoveSelected={removeSelectedSegments}
+                        onRemoveUnfinished={removeUnfinishedSegments}
                         toggleSegmentsList={toggleSegmentsList}
                         splitCurrentSegment={splitCurrentSegment}
                         selectedSegments={segmentsOrInverse.selected}

@@ -510,6 +510,10 @@ const KeyboardShortcuts = memo(({
         name: t('Select all markers'),
         category: segmentsAndCutpointsCategory,
       },
+      removeUnfinishedSegments: {
+        name: t('Remove unfinished segments'),
+        category: segmentsAndCutpointsCategory,
+      },
       selectSegmentsByLabel: {
         name: t('Select segments by label'),
         category: segmentsAndCutpointsCategory,

@@ -46,6 +46,7 @@ const Segment = memo(({
   onClick,
   onRemovePress,
   onRemoveSelected,
+  onRemoveUnfinished,
   onLabelSelectedSegments,
   onReorderPress,
   onLabelPress,
@@ -78,6 +79,7 @@ const Segment = memo(({
   onClick: (i: number) => void,
   onRemovePress: UseSegments['removeSegment'],
   onRemoveSelected: UseSegments['removeSelectedSegments'],
+  onRemoveUnfinished: UseSegments['removeUnfinishedSegments'],
   onLabelSelectedSegments: UseSegments['labelSelectedSegments'],
   onReorderPress: (i: number) => Promise<void>,
   onLabelPress: UseSegments['labelSegment'],
@@ -138,6 +140,7 @@ const Segment = memo(({
       { label: t('Edit segments by expression'), click: () => onMutateSegmentsByExpr() },
       { label: t('Extract frames from selected segments as image files'), click: onExtractSelectedSegmentsFramesAsImages },
       { label: t('Remove selected segments'), click: onRemoveSelected },
+      { label: t('Remove unfinished segments'), click: onRemoveUnfinished },
 
       { type: 'separator' },
 
@@ -150,7 +153,7 @@ const Segment = memo(({
       { label: t('Segment tags'), click: () => onEditSegmentTags(index) },
       { label: t('Extract segment frames as image files'), click: () => onExtractSegmentsFramesAsImages([seg]) },
     ];
-  }, [invertCutSegments, t, addSegment, onLabelSelectedSegments, onRemoveSelected, onExtractSelectedSegmentsFramesAsImages, updateSegOrder, index, jumpSegStart, jumpSegEnd, onLabelPress, onRemovePress, onDuplicateSegmentClick, seg, onSelectSingleSegment, onSelectAllSegments, onDeselectAllSegments, onSelectAllMarkers, onSelectSegmentsByLabel, onSelectSegmentsByExpr, onInvertSelectedSegments, onMutateSegmentsByExpr, onReorderPress, onEditSegmentTags, onExtractSegmentsFramesAsImages]);
+  }, [invertCutSegments, t, addSegment, onLabelSelectedSegments, onRemoveSelected, onRemoveUnfinished, onExtractSelectedSegmentsFramesAsImages, updateSegOrder, index, jumpSegStart, jumpSegEnd, onLabelPress, onRemovePress, onDuplicateSegmentClick, seg, onSelectSingleSegment, onSelectAllSegments, onDeselectAllSegments, onSelectAllMarkers, onSelectSegmentsByLabel, onSelectSegmentsByExpr, onInvertSelectedSegments, onMutateSegmentsByExpr, onReorderPress, onEditSegmentTags, onExtractSegmentsFramesAsImages]);
 
   useContextMenu(ref, contextMenuTemplate);
 
@@ -306,6 +309,7 @@ function SegmentList({
   addSegment,
   removeSegment,
   onRemoveSelected,
+  onRemoveUnfinished,
   onLabelSegment,
   currentCutSeg,
   firstSegmentAtCursor,
@@ -347,6 +351,7 @@ function SegmentList({
   addSegment: UseSegments['addSegment'],
   removeSegment: UseSegments['removeSegment'],
   onRemoveSelected: UseSegments['removeSelectedSegments'],
+  onRemoveUnfinished: UseSegments['removeUnfinishedSegments'],
   onLabelSegment: UseSegments['labelSegment'],
   currentCutSeg: UseSegments['currentCutSeg'],
   firstSegmentAtCursor: StateSegment | undefined,
@@ -582,6 +587,7 @@ function SegmentList({
         onClick={onSegClick}
         addSegment={addSegment}
         onRemoveSelected={onRemoveSelected}
+        onRemoveUnfinished={onRemoveUnfinished}
         onRemovePress={removeSegment}
         onReorderPress={onReorderSegs}
         onLabelPress={onLabelSegment}

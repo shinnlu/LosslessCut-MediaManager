@@ -932,6 +932,10 @@ function useSegments({ filePath, workingRef, setWorking, setProgress, videoStrea
 
   const removeSelectedSegments = useCallback(() => removeSegments(selectedSegments.map((seg) => seg.segId)), [removeSegments, selectedSegments]);
 
+  // Segments without an end time (markers)
+  const unfinishedSegments = useMemo(() => cutSegments.filter((seg) => seg.end == null && !seg.initial), [cutSegments]);
+  const removeUnfinishedSegments = useCallback(() => removeSegments(unfinishedSegments.map((seg) => seg.segId)), [removeSegments, unfinishedSegments]);
+
   const selectOnlySegment = useCallback((seg: Pick<StateSegment, 'segId'>) => setCutSegments((existing) => existing.map((segment) => ({
     ...segment, selected: segment.segId === seg.segId,
   }))), [setCutSegments]);
@@ -1008,6 +1012,8 @@ function useSegments({ filePath, workingRef, setWorking, setProgress, videoStrea
     toggleCurrentSegmentSelected,
     invertSelectedSegments,
     removeSelectedSegments,
+    unfinishedSegments,
+    removeUnfinishedSegments,
     selectSegmentsByLabel,
     selectSegmentsByExpr,
     selectAllMarkers,
