@@ -9,10 +9,11 @@ import Button from './Button';
 import styles from './Working.module.css';
 
 
-function Working({ text, progress, onAbortClick }: {
+function Working({ text, progress, onAbortClick, onSkipClick }: {
   text: string,
   progress?: number | undefined,
-  onAbortClick: () => void
+  onAbortClick: () => void,
+  onSkipClick?: (() => void) | undefined,
 }) {
   const { t } = useTranslation();
 
@@ -58,7 +59,8 @@ function Working({ text, progress, onAbortClick }: {
           </div>
         )}
 
-        <div>
+        <div style={{ display: 'flex', gap: '.5em', justifyContent: 'center' }}>
+          {onSkipClick != null && <Button onClick={onSkipClick} style={{ fontSize: '1.1em', padding: '.2em 1em' }}><Trans>Skip</Trans></Button>}
           <Button onClick={onAbortClick} style={{ fontSize: '1.1em', padding: '.2em 1em' }}><Trans>Abort</Trans></Button>
         </div>
       </motion.div>

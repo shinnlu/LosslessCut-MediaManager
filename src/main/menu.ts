@@ -439,6 +439,12 @@ export default ({ app, mainWindow, newVersion, isStoreBuild, openExternal }: {
           },
         },
         {
+          label: esc(t('Scan folder for unsupported files')),
+          click() {
+            mainWindow.webContents.send('scanFolderForUnsupportedFiles');
+          },
+        },
+        {
           label: esc(t('Last ffmpeg commands')),
           click() { mainWindow.webContents.send('toggleLastCommands'); },
         },

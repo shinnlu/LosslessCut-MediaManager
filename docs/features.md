@@ -83,7 +83,9 @@ Lossless cuts can only start at a keyframe, so a cut starts at the keyframe befo
 
 - Open many files as a batch list, and go through them one at a time (there's no batch export, but see [Batch processing](batch.md))
 - Convert a whole batch of files to a supported format
+- Scan a folder (including subfolders) for files with codecs that can't be played back natively, and add them to the batch list to convert them. Folders named "不支援" are not scanned
 - Check files in the batch list and move them to another folder (files with the same name get a new name)
+- Corrupt files that the folder scan finds (and files it skipped) are listed in a separate "Problem files" tab next to the batch list, from where they can also be moved to another folder
 - Keyboard shortcut workflow, with customizable shortcuts
 - See the FFmpeg commands that were run, so you can change and re-run them on the command line
 - Basic [CLI](cli.md) and [HTTP API](api.md)

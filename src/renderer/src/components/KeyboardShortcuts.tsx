@@ -724,6 +724,10 @@ const KeyboardShortcuts = memo(({
         name: t('Read all keyframes'),
         category: otherCategory,
       },
+      scanFolderForUnsupportedFiles: {
+        name: t('Scan folder for unsupported files'),
+        category: otherCategory,
+      },
       toggleFullscreenVideo: {
         name: 'Toggle full screen video',
         category: otherCategory,

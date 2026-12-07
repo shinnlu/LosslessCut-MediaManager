@@ -6,6 +6,8 @@ import { abortFfmpegs } from '../ffmpeg';
 export interface WorkingState {
   text: string,
   abortController?: AbortController | undefined,
+  // If set, a "Skip" button is shown, e.g. to skip the current file
+  onSkip?: (() => void) | undefined,
 }
 
 export default function useLoading() {

@@ -43,6 +43,7 @@ import ValueTuners from './components/ValueTuners';
 import VolumeControl from './components/VolumeControl';
 import PlaybackStreamSelector from './components/PlaybackStreamSelector';
 import BatchFilesList from './components/BatchFilesList';
+import type { FileListTab } from './components/BatchFilesList';
 import ConcatDialog from './components/ConcatDialog';
 import KeyboardShortcuts from './components/KeyboardShortcuts';
 import Working from './components/Working';
@@ -66,6 +67,9 @@ import {
 } from './ffmpeg';
 import { shouldCopyStreamByDefault, getAudioStreams, getRealVideoStreams, isAudioDefinitelyNotSupported, willPlayerProperlyHandleVideo, doesPlayerSupportHevcPlayback, getSubtitleStreams, enableVideoTrack, enableAudioTrack, canHtml5PlayerPlayStreams, isMatroska } from './util/streams';
 import { needsHvc1Tag } from './util/metadata';
+import { findUnsupportedFiles, listFilesRecursively } from './util/scanUnsupported';
+import type { ScanResult } from './util/scanUnsupported';
+import ScanUnsupportedResultDialog from './components/ScanUnsupportedResultDialog';
 import { moveFilesToFolder } from './util/moveFiles';
 import type { MoveFilesResult } from './util/moveFiles';
 import { exportEdlFile, readEdlFile, loadLlcProject, askForEdlImport } from './edlStore';
@@ -101,7 +105,7 @@ import { generateCutFileNames as generateCutFileNamesRaw, generateCutMergedFileN
 import { rightBarWidth, leftBarWidth, ffmpegExtractWindow, zoomMax } from './util/constants';
 import BigWaveform from './components/BigWaveform';
 
-import type { BatchFile, Chapter, EdlExportType, EdlFileType, EdlImportType, FfmpegCommandLog, FilesMeta, FileStats, ParamsByFile, PlaybackMode, SegmentBase, SegmentColorIndex, SegmentTags, StateSegment, TunerType } from './types';
+import type { BatchFile, ProblemFile, Chapter, EdlExportType, EdlFileType, EdlImportType, FfmpegCommandLog, FilesMeta, FileStats, ParamsByFile, PlaybackMode, SegmentBase, SegmentColorIndex, SegmentTags, StateSegment, TunerType } from './types';
 import { goToTimecodeDirectArgsSchema } from './types';
 import type { CaptureFormat, KeyboardAction, ApiActionRequest } from '../../common/types.js';
 import { openFilesActionArgsSchema } from '../../common/types.js';
@@ -131,8 +135,12 @@ import { parse as parsePath, join as pathJoin, basename, dirname } from './util/
 
 const { ipcRenderer, webUtils } = window.require('electron');
 const { lstat } = window.require('node:fs/promises');
-const { hasDisabledNetworking, pathToFileURL, lossyMode, isLinux } = window.require('@electron/remote').require('./index.js');
+const remote = window.require('@electron/remote');
+const { hasDisabledNetworking, pathToFileURL, lossyMode, isLinux } = remote.require('./index.js');
 
+
+// Folders with these names are not scanned by "Scan folder for unsupported files" (e.g. a folder where the user keeps unsupported files)
+const scanExcludedDirNames: ReadonlySet<string> = new Set(['不支援']);
 
 const hevcPlaybackSupportedPromise = doesPlayerSupportHevcPlayback();
 // eslint-disable-next-line unicorn/prefer-top-level-await
@@ -192,6 +200,9 @@ function App() {
 
   // Batch state / concat files
   const [batchFiles, setBatchFiles] = useState<BatchFile[]>([]);
+  // Files with problems (e.g. corrupt) found by "Scan folder for unsupported files", shown in a separate tab of the batch list
+  const [problemFiles, setProblemFiles] = useState<ProblemFile[]>([]);
+  const [fileListTab, setFileListTab] = useState<FileListTab>('batch');
   const [selectedBatchFiles, setSelectedBatchFiles] = useState<string[]>([]);
 
   const allUserSettings = useUserSettingsRoot();
@@ -908,7 +919,7 @@ function App() {
     });
   }, []);
 
-  const moveBatchFilesToFolder = useCallback(async (paths: string[]) => {
+  const moveBatchFilesToFolder = useCallback(async (paths: string[], list: FileListTab) => {
     if (paths.length === 0 || workingRef.current) return;
 
     const { canceled, filePaths: dirPaths } = await showOpenDialog({ properties: ['openDirectory', 'createDirectory'], defaultPath: lastOpenedPathRef.current!, title: i18n.t('Move checked files to folder') });
@@ -945,8 +956,12 @@ function App() {
       }
 
       const movedPaths = new Set(result.moved.map((m) => m.from));
-      setBatchFiles((existing) => existing.filter((f) => !movedPaths.has(f.path)));
-      setSelectedBatchFiles((existing) => existing.filter((path) => !movedPaths.has(path)));
+      if (list === 'batch') {
+        setBatchFiles((existing) => existing.filter((f) => !movedPaths.has(f.path)));
+        setSelectedBatchFiles((existing) => existing.filter((path) => !movedPaths.has(path)));
+      } else {
+        setProblemFiles((existing) => existing.filter((f) => !movedPaths.has(f.path)));
+      }
 
       if (result.failed.length === 0) {
         showNotification({ icon: 'success', text: i18n.t('Moved {{count}} files', { count: result.moved.length }) });
@@ -2091,6 +2106,85 @@ function App() {
     setConcatDialogOpen(true);
   }, [batchFiles.length, openFilesDialog]);
 
+  const scanFolderForUnsupportedFiles = useCallback(async () => {
+    if (workingRef.current) return;
+    const { canceled, filePaths } = await showOpenDialog({ properties: ['openDirectory'], defaultPath: lastOpenedPathRef.current!, title: t('Scan folder for unsupported files') });
+    const dirPath = filePaths[0];
+    if (canceled || dirPath == null) return;
+
+    await withErrorHandling(async () => {
+      const abortController = new AbortController();
+      const scanningText = i18n.t('Scanning for unsupported files');
+      // If a file takes a while to check, show its name, so the user knows which file holds up the scan
+      // and a "Skip" button to skip it
+      let slowFileTimer: ReturnType<typeof setTimeout> | undefined;
+      let showingSlowFile = false;
+      const onSlowestFileChange = (slowest: { path: string, skip: () => void } | undefined) => {
+        clearTimeout(slowFileTimer);
+        // Only update when needed, because this is called for almost every file, and each update re-renders the whole app
+        if (showingSlowFile) {
+          showingSlowFile = false;
+          setWorking({ text: scanningText, abortController });
+        }
+        if (slowest == null) return;
+        slowFileTimer = setTimeout(() => {
+          if (abortController.signal.aborted) return;
+          showingSlowFile = true;
+          setWorking({ text: `${scanningText}: ${basename(slowest.path)}`, abortController, onSkip: slowest.skip });
+        }, 3000);
+      };
+
+      // Timers are slowed down a lot when the window is in the background, which would slow down the scan (e.g. timeouts)
+      const webContents = remote.getCurrentWebContents();
+      webContents.setBackgroundThrottling(false);
+
+      let result: ScanResult;
+      try {
+        setWorking({ text: i18n.t('Reading folder'), abortController });
+
+        const dirFilePaths = await listFilesRecursively(dirPath, {
+          signal: abortController.signal,
+          onProgress: (numFiles) => setWorking({ text: i18n.t('Reading folder ({{count}} files found)', { count: numFiles }), abortController }),
+          excludedDirNames: scanExcludedDirNames,
+        });
+        const hevcPlaybackSupported = enableNativeHevc && await hevcPlaybackSupportedPromise;
+
+        setWorking({ text: scanningText, abortController });
+        setProgress(0);
+
+        result = await findUnsupportedFiles({ filePaths: dirFilePaths, hevcPlaybackSupported, isMasBuild, onProgress: setProgress, onSlowestFileChange, signal: abortController.signal });
+      } finally {
+        webContents.setBackgroundThrottling(true);
+        clearTimeout(slowFileTimer);
+        setWorking(undefined);
+        setProgress(undefined);
+      }
+
+      console.log('Scan for unsupported files', result);
+
+      if (result.unsupportedFiles.length > 0) batchLoadPaths(result.unsupportedFiles.map((f) => f.path), true);
+
+      // Corrupt, skipped and timed out files go to their own list, so they can be seen (and e.g. moved away) after the result dialog is closed
+      const newProblemFiles = [...result.unreadableFiles, ...result.skippedFiles].map(({ path, reason }): ProblemFile => ({ path, name: basename(path), reason }));
+      if (newProblemFiles.length > 0) {
+        setProblemFiles((existing) => {
+          const newPaths = new Set(newProblemFiles.map((f) => f.path));
+          return [...existing.filter((f) => !newPaths.has(f.path)), ...newProblemFiles];
+        });
+        // Show the problem files, unless there are new files to convert
+        if (result.unsupportedFiles.length === 0) setFileListTab('problems');
+      }
+
+      if (result.unsupportedFiles.length === 0 && result.skippedFiles.length === 0 && result.unreadableFiles.length === 0 && !result.aborted) {
+        showNotification({ icon: 'success', text: i18n.t('No unsupported files found') });
+        return;
+      }
+
+      const scanResult = result;
+      showGenericDialog({ render: () => <ScanUnsupportedResultDialog {...scanResult} /> });
+    }, i18n.t('Failed to scan folder'));
+  }, [batchLoadPaths, enableNativeHevc, setWorking, showGenericDialog, showNotification, t, withErrorHandling, workingRef]);
+
   const togglePlaySelectedSegments = useCallback(() => togglePlay({ resetPlaybackRate: false, requestPlaybackMode: 'play-selected-segments' }), [togglePlay]);
   const toggleLoopSelectedSegments = useCallback(() => togglePlay({ resetPlaybackRate: false, requestPlaybackMode: 'loop-selected-segments' }), [togglePlay]);
 
@@ -2308,6 +2402,7 @@ function App() {
       detectSilentScenes,
       detectSceneChanges,
       readAllKeyframes,
+      scanFolderForUnsupportedFiles,
       createSegmentsFromKeyframes,
       toggleWaveformMode,
       toggleShowThumbnails,
@@ -2327,7 +2422,7 @@ function App() {
     };
 
     return ret;
-  }, [togglePlaySelectedSegments, toggleLoopSelectedSegments, pause, timelineToggleComfortZoom, captureSnapshot, captureSnapshotAsCoverArt, captureSnapshotToClipboard, setCutStart, setCutEnd, cleanupFilesDialog, splitCurrentSegment, focusSegmentAtCursor, selectSegmentsAtCursor, increaseRotation, jumpCutStart, jumpCutEnd, jumpTimelineStart, jumpTimelineEnd, batchOpenSelectedFile, closeBatch, addSegment, duplicateCurrentSegment, toggleLastCommands, extractCurrentSegmentFramesAsImages, extractSelectedSegmentsFramesAsImages, reorderSegsByStartTime, invertAllSegments, fillSegmentsGaps, combineOverlappingSegments, combineSelectedSegments, createFixedDurationSegments, createNumSegments, createFixedByteSizedSegments, createRandomSegments, alignSegmentTimesToKeyframes, shuffleSegments, clearSegments, toggleSegmentsList, toggleStreamsSelector, extractAllStreams, convertFormatBatch, concatBatch, toggleCaptureFormat, toggleStripAudio, toggleStripVideo, toggleStripSubtitle, toggleStripThumbnail, toggleStripAll, toggleDarkMode, askStartTimeOffset, deselectAllSegments, selectAllSegments, selectOnlyCurrentSegment, editCurrentSegmentTags, toggleCurrentSegmentSelected, invertSelectedSegments, removeSelectedSegments, tryFixInvalidDuration, tryDecimate, shiftAllSegmentTimes, toggleMuted, copySegmentsToClipboard, handleShowStreamsSelectorClick, openFilesDialog, openDirDialog, toggleSettings, detectBlackScenes, detectSilentScenes, detectSceneChanges, readAllKeyframes, createSegmentsFromKeyframes, toggleWaveformMode, toggleShowThumbnails, toggleShowKeyframes, showIncludeExternalStreamsDialog, toggleFullscreenVideo, selectAllMarkers, removeUnfinishedSegments, selectSegmentsByLabel, selectSegmentsByExpr, labelSelectedSegments, mutateSegmentsByExpr, toggleKeyboardShortcuts, generateOverviewWaveform, checkFileOpened, cutSegments, seekRel, keyboardSeekAccFactor, togglePlay, play, userChangePlaybackRate, goToTimecode, keyboardNormalSeekSpeed, keyboardSeekSpeed2, keyboardSeekSpeed3, seekRelPercent, seekClosestKeyframe, shortStepOrJumpSelectedSegment, jumpSeg, zoomRel, batchFileJump, removeSegment, currentSegIndexSafe, cutSegmentsHistory, labelSegment, onExportPress, userHtml5ifyCurrentFile, toggleKeyframeCut, applyEnabledStreamsFilter, setPlaybackVolume, commandedTimeRef, closeFileWithConfirm, openSendReportDialogWithState]);
+  }, [togglePlaySelectedSegments, toggleLoopSelectedSegments, pause, timelineToggleComfortZoom, captureSnapshot, captureSnapshotAsCoverArt, captureSnapshotToClipboard, setCutStart, setCutEnd, cleanupFilesDialog, splitCurrentSegment, focusSegmentAtCursor, selectSegmentsAtCursor, increaseRotation, jumpCutStart, jumpCutEnd, jumpTimelineStart, jumpTimelineEnd, batchOpenSelectedFile, closeBatch, addSegment, duplicateCurrentSegment, toggleLastCommands, extractCurrentSegmentFramesAsImages, extractSelectedSegmentsFramesAsImages, reorderSegsByStartTime, invertAllSegments, fillSegmentsGaps, combineOverlappingSegments, combineSelectedSegments, createFixedDurationSegments, createNumSegments, createFixedByteSizedSegments, createRandomSegments, alignSegmentTimesToKeyframes, shuffleSegments, clearSegments, toggleSegmentsList, toggleStreamsSelector, extractAllStreams, convertFormatBatch, concatBatch, toggleCaptureFormat, toggleStripAudio, toggleStripVideo, toggleStripSubtitle, toggleStripThumbnail, toggleStripAll, toggleDarkMode, askStartTimeOffset, deselectAllSegments, selectAllSegments, selectOnlyCurrentSegment, editCurrentSegmentTags, toggleCurrentSegmentSelected, invertSelectedSegments, removeSelectedSegments, tryFixInvalidDuration, tryDecimate, shiftAllSegmentTimes, toggleMuted, copySegmentsToClipboard, handleShowStreamsSelectorClick, openFilesDialog, openDirDialog, toggleSettings, detectBlackScenes, detectSilentScenes, detectSceneChanges, readAllKeyframes, scanFolderForUnsupportedFiles, createSegmentsFromKeyframes, toggleWaveformMode, toggleShowThumbnails, toggleShowKeyframes, showIncludeExternalStreamsDialog, toggleFullscreenVideo, selectAllMarkers, removeUnfinishedSegments, selectSegmentsByLabel, selectSegmentsByExpr, labelSelectedSegments, mutateSegmentsByExpr, toggleKeyboardShortcuts, generateOverviewWaveform, checkFileOpened, cutSegments, seekRel, keyboardSeekAccFactor, togglePlay, play, userChangePlaybackRate, goToTimecode, keyboardNormalSeekSpeed, keyboardSeekSpeed2, keyboardSeekSpeed3, seekRelPercent, seekClosestKeyframe, shortStepOrJumpSelectedSegment, jumpSeg, zoomRel, batchFileJump, removeSegment, currentSegIndexSafe, cutSegmentsHistory, labelSegment, onExportPress, userHtml5ifyCurrentFile, toggleKeyframeCut, applyEnabledStreamsFilter, setPlaybackVolume, commandedTimeRef, closeFileWithConfirm, openSendReportDialogWithState]);
 
   const getKeyboardAction = useCallback((action: MainKeyboardAction) => mainActions[action], [mainActions]);
 
@@ -2627,7 +2722,7 @@ function App() {
   }), [confirmDialog, handleError, keyboardLayoutMap, setWorking, showGenericDialog, updateKeyboardLayout, working]);
 
 
-  const showLeftBar = batchFiles.length > 0;
+  const showLeftBar = batchFiles.length > 0 || problemFiles.length > 0;
 
   function renderSubtitles() {
     if (!activeSubtitle) return null;
@@ -2683,6 +2778,10 @@ function App() {
                         onMergeFilesClick={concatBatch}
                         onBatchConvertToSupportedFormatClick={convertFormatBatch}
                         onMoveFilesClick={moveBatchFilesToFolder}
+                        problemFiles={problemFiles}
+                        setProblemFiles={setProblemFiles}
+                        activeTab={fileListTab}
+                        onActiveTabChange={setFileListTab}
                         onDrop={handleBatchFilesDrop}
                       />
                     )}
@@ -2983,7 +3082,7 @@ function App() {
 
                 {/* This should probably be last, so that it's always on top */}
                 <AnimatePresence>
-                  {working && <Working text={working.text} progress={progress} onAbortClick={abortWorking} />}
+                  {working && <Working text={working.text} progress={progress} onAbortClick={abortWorking} onSkipClick={working.onSkip} />}
                 </AnimatePresence>
 
                 <GenericDialog dialog={genericDialog} onOpenChange={(open) => !open && closeGenericDialog()} />

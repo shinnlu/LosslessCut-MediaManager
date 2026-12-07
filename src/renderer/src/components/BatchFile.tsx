@@ -1,21 +1,23 @@
 import type { CSSProperties, MouseEventHandler, SyntheticEvent } from 'react';
 import { memo, useRef, useMemo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FaFile, FaFolderOpen, FaTimes } from 'react-icons/fa';
+import { FaExclamationTriangle, FaFile, FaFolderOpen, FaTimes } from 'react-icons/fa';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 
 import useContextMenu from '../hooks/useContextMenu';
 import Checkbox from './Checkbox';
-import { dangerColor, primaryColor, primaryTextColor } from '../colors';
+import { dangerColor, primaryColor, primaryTextColor, warningColor } from '../colors';
 import { showItemInFolder } from '../util';
 
-function BatchFile({ path, index, isOpen, isSelected, name, onSelect, onDelete, dragging, checked, onCheckedChange }: {
+function BatchFile({ path, index, isOpen, isSelected, name, reason, onSelect, onDelete, dragging, checked, onCheckedChange }: {
   path: string,
   index: number,
   isOpen?: boolean,
   isSelected?: boolean,
   name: string,
+  // Why the file has a problem (e.g. it's corrupt). Shown under the name.
+  reason?: string | undefined,
   onSelect?: (a: string) => void,
   onDelete?: (a: string) => void,
   dragging?: boolean,
@@ -91,7 +93,7 @@ function BatchFile({ path, index, isOpen, isSelected, name, onSelect, onDelete, 
       role="button"
       tabIndex={-1}
       style={style}
-      title={path}
+      title={reason != null ? `${path}\n${reason}` : path}
       onClick={handleClick}
     >
       {onCheckedChange != null && (
@@ -100,10 +102,15 @@ function BatchFile({ path, index, isOpen, isSelected, name, onSelect, onDelete, 
           <Checkbox checked={checked ?? false} onCheckedChange={handleCheckedChange} aria-label={name} />
         </div>
       )}
-      <FaFile style={{ color: isSelected ? primaryTextColor : undefined, flexShrink: 0, fontSize: '1em', marginRight: '.1em' }} />
+      {reason != null
+        ? <FaExclamationTriangle style={{ color: warningColor, flexShrink: 0, fontSize: '.9em', marginRight: '.2em' }} />
+        : <FaFile style={{ color: isSelected ? primaryTextColor : undefined, flexShrink: 0, fontSize: '1em', marginRight: '.1em' }} />}
       <div style={{ flexShrink: 0, marginRight: '.1em' }}>{index + 1}.</div>
-      <div style={{ whiteSpace: 'nowrap', overflow: 'hidden', direction: 'rtl' }}>
-        <span style={{ direction: 'ltr', unicodeBidi: 'isolate', display: 'inline-block' }}>{name}</span>
+      <div style={{ overflow: 'hidden', minWidth: 0 }}>
+        <div style={{ whiteSpace: 'nowrap', overflow: 'hidden', direction: 'rtl' }}>
+          <span style={{ direction: 'ltr', unicodeBidi: 'isolate', display: 'inline-block' }}>{name}</span>
+        </div>
+        {reason != null && <div style={{ fontSize: '.85em', opacity: 0.6, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{reason}</div>}
       </div>
       <div style={{ flexGrow: 1 }} />
       <FaFolderOpen style={{ fontSize: '.9em', flexShrink: 0, cursor: 'pointer', padding: '.3em', opacity: 0.7 }} role="button" title={t('Show in folder')} onClick={handleShowInFolderClick} />

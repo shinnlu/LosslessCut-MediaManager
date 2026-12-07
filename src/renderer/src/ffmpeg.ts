@@ -309,11 +309,11 @@ export async function getDefaultOutFormat({ filePath, fileMeta: { format } }: { 
   return mapInputToOutputFormat(assumedFormat);
 }
 
-export async function readFileFfprobeMeta(filePath: string) {
+export async function readFileFfprobeMeta(filePath: string, { timeout }: { timeout?: number } = {}) {
   try {
     const { stdout } = await runFfprobe([
       '-of', 'json', '-show_chapters', '-show_format', '-show_entries', 'stream', '-i', filePath, '-hide_banner',
-    ]);
+    ], { ...(timeout != null && { timeout }) });
 
     let parsedJson: FFprobeProbeResult;
     let decoded: string | undefined;

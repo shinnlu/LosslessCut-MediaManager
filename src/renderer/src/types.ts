@@ -203,4 +203,9 @@ export interface BatchFile {
   name: string,
 }
 
+// A file with a problem (e.g. corrupt) found when scanning a folder
+export interface ProblemFile extends BatchFile {
+  reason: string,
+}
+
 export type KeyboardLayoutMap = Map<string, string>;
