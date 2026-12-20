@@ -1,0 +1,643 @@
+import type { ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useDebounce } from 'use-debounce';
+import pMap from 'p-map';
+import prettyBytes from 'pretty-bytes';
+import { FaChevronDown, FaChevronRight, FaFileVideo, FaFile, FaFolder, FaFolderOpen, FaTimes, FaSearch, FaPlay, FaExclamationTriangle } from 'react-icons/fa';
+import { AiOutlineMergeCells } from 'react-icons/ai';
+
+import styles from './MediaManager.module.css';
+import Button from '../components/Button';
+import Checkbox from '../components/Checkbox';
+import TextInput from '../components/TextInput';
+import mainApi from '../mainApi';
+import { showOpenDialog } from '../dialogs';
+import { errorToast } from '../swal';
+import { formatDuration } from '../util/duration';
+import { getSuffixedOutPath } from '../util';
+import { loadLlcProject } from '../edlStore';
+import { basename, dirname, relative, sep } from '../util/path';
+import { isDirectory, listDirectory, toLibrarySegments } from '../util/mediaLibrary';
+import type { DirListing } from '../util/mediaLibrary';
+import { isMediaFile, listFilesRecursively } from '../util/scanUnsupported';
+import { createSegment } from '../segments';
+import type { LibrarySegment, LibraryTag, MediaSummary, SearchResult, TagSearchMode } from '../../../main/mediaLibrary';
+import { getSimpleTags } from '../../../common/simpleTags';
+import { dangerColor, warningColor } from '../colors';
+
+const remote = window.require('@electron/remote');
+const { configStore, pathToFileURL } = remote.require('./index.js');
+
+const currentDirStorageKey = 'mediaManagerCurrentDir';
+
+const isInsideDir = (dir: string, path: string) => {
+  const rel = relative(dir, path);
+  return rel === '' || (!rel.startsWith('..') && !rel.includes(`:${sep}`) && !rel.startsWith(sep));
+};
+
+const formatTime = (seconds: number) => formatDuration({ seconds, shorten: true, showFraction: false });
+
+function TagChips({ tags }: { tags: string[] }) {
+  return <>{tags.map((tag) => <span key={tag} className={styles['chip']}>#{tag}</span>)}</>;
+}
+
+function DirTreeNode({ path, name, depth, currentDir, onNavigate }: {
+  path: string,
+  name: string,
+  depth: number,
+  currentDir: string,
+  onNavigate: (path: string) => void,
+}) {
+  const [userExpanded, setUserExpanded] = useState(depth === 0);
+  // Folders that contain the current folder are always expanded, so that it's shown
+  const expanded = userExpanded || (path !== currentDir && isInsideDir(path, currentDir));
+  const [children, setChildren] = useState<{ path: string, name: string }[]>();
+
+  useEffect(() => {
+    if (!expanded || children != null) return;
+    listDirectory(path).then(({ dirs }) => setChildren(dirs)).catch((err: unknown) => {
+      console.warn('Cannot list folder', path, err);
+      setChildren([]);
+    });
+  }, [children, expanded, path]);
+
+  const active = path === currentDir;
+  const Chevron = expanded ? FaChevronDown : FaChevronRight;
+  const FolderIcon = expanded ? FaFolderOpen : FaFolder;
+
+  return (
+    <>
+      <div
+        className={[styles['treeItem'], ...(active ? [styles['treeItemActive']] : [])].join(' ')}
+        style={{ paddingLeft: `${0.3 + depth}em` }}
+        onClick={() => onNavigate(path)}
+        role="treeitem"
+        aria-selected={active}
+        aria-expanded={expanded}
+        title={path}
+      >
+        <Chevron style={{ fontSize: '.7em', flexShrink: 0, opacity: children?.length === 0 ? 0.2 : 0.7 }} onClick={(e) => { e.stopPropagation(); setUserExpanded(!expanded); }} />
+        <FolderIcon style={{ flexShrink: 0, color: 'var(--amber-9)' }} />
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span>
+      </div>
+      {expanded && children?.map((child) => (
+        <DirTreeNode key={child.path} path={child.path} name={child.name} depth={depth + 1} currentDir={currentDir} onNavigate={onNavigate} />
+      ))}
+    </>
+  );
+}
+
+// Plays a segment (or a whole file) of a media file
+function Preview({ path, start, end }: { path: string, start: number, end: number | undefined }) {
+  const { t } = useTranslation();
+  const videoRef = useRef<HTMLVideoElement>(null);
+  // The parent changes the key when the path changes, so this is reset then
+  const [error, setError] = useState(false);
+  const src = useMemo(() => pathToFileURL(path).href, [path]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (video == null) return;
+    if (video.readyState >= 1) {
+      video.currentTime = start;
+      video.play().catch(() => undefined);
+    }
+  }, [start, end]);
+
+  return (
+    <div>
+      {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+      <video
+        ref={videoRef}
+        className={styles['previewVideo']}
+        src={src}
+        controls
+        autoPlay
+        onLoadedMetadata={(e) => { e.currentTarget.currentTime = start; }}
+        onTimeUpdate={(e) => {
+          if (end != null && e.currentTarget.currentTime >= end) {
+            e.currentTarget.pause();
+            e.currentTarget.currentTime = start;
+          }
+        }}
+        onError={() => setError(true)}
+      />
+      {error && <div style={{ padding: '.5em', color: warningColor }}>{t('This file cannot be previewed here. Open it to play it.')}</div>}
+    </div>
+  );
+}
+
+export default function MediaManager({ onOpenMedia, onClose, onMergeSegments }: {
+  onOpenMedia: (a: { path: string, segmentIndex?: number | undefined }) => Promise<void>,
+  onClose: () => void,
+  onMergeSegments: (results: SearchResult[]) => Promise<void>,
+}) {
+  const { t } = useTranslation();
+
+  const [rootDir, setRootDir] = useState<string | undefined>(() => configStore.get('mediaManagerLastDir'));
+  const [currentDir, setCurrentDir] = useState<string | undefined>(() => {
+    const stored = localStorage.getItem(currentDirStorageKey);
+    return stored != null && rootDir != null && isInsideDir(rootDir, stored) ? stored : rootDir;
+  });
+  const [listing, setListing] = useState<DirListing>();
+  const [listingError, setListingError] = useState<string>();
+  const [summaries, setSummaries] = useState<Map<string, MediaSummary>>(() => new Map());
+  const [showAllFiles, setShowAllFiles] = useState(false);
+  const [indexingStatus, setIndexingStatus] = useState<string>();
+  const [libraryTags, setLibraryTags] = useState<LibraryTag[]>([]);
+  // What is shown in the preview panel
+  const [selection, setSelection] = useState<{ type: 'file', path: string } | { type: 'result', result: SearchResult }>();
+  const [loadedFileSegments, setLoadedFileSegments] = useState<{ path: string, segments: LibrarySegment[] }>();
+  const [previewSegment, setPreviewSegment] = useState<{ start: number, end: number | undefined }>();
+
+  // Search
+  const [searchTags, setSearchTags] = useState<string[]>([]);
+  const [searchMode, setSearchMode] = useState<TagSearchMode>('all');
+  const [searchText, setSearchText] = useState('');
+  const [debouncedSearchText] = useDebounce(searchText, 300);
+  const [searchResults, setSearchResults] = useState<SearchResult[]>();
+  const [checkedResults, setCheckedResults] = useState<ReadonlySet<string>>(() => new Set());
+  const [relocateAbortController, setRelocateAbortController] = useState<AbortController>();
+
+  const searchActive = searchTags.length > 0 || debouncedSearchText.trim() !== '';
+
+  const chooseRootDir = useCallback(async () => {
+    const { canceled, filePaths } = await showOpenDialog({ properties: ['openDirectory'], title: t('Choose a folder for the media manager'), ...(rootDir != null && { defaultPath: rootDir }) });
+    const [dir] = filePaths;
+    if (canceled || dir == null) return;
+    setRootDir(dir);
+    setCurrentDir(dir);
+    configStore.set('mediaManagerLastDir', dir);
+  }, [rootDir, t]);
+
+  // On first show: use the last folder, or ask for one
+  const initialCheckDoneRef = useRef(false);
+  useEffect(() => {
+    if (initialCheckDoneRef.current) return;
+    initialCheckDoneRef.current = true;
+    (async () => {
+      if (rootDir != null && await isDirectory(rootDir)) return;
+      setRootDir(undefined);
+      setCurrentDir(undefined);
+      await chooseRootDir();
+    })().catch(console.error);
+  }, [chooseRootDir, rootDir]);
+
+  useEffect(() => {
+    if (currentDir != null) localStorage.setItem(currentDirStorageKey, currentDir);
+  }, [currentDir]);
+
+  // Incremented to load the tags again
+  const [tagsVersion, setTagsVersion] = useState(0);
+  const refreshTags = useCallback(() => setTagsVersion((v) => v + 1), []);
+
+  useEffect(() => {
+    let canceled = false;
+    (async () => {
+      const tags = await mainApi.mediaLibraryListTags();
+      if (!canceled) setLibraryTags(tags);
+    })().catch((err: unknown) => console.error('Failed to list tags', err));
+    return () => { canceled = true; };
+    // Each folder has its own library
+  }, [rootDir, tagsVersion]);
+
+  const refreshSummaries = useCallback(async (dirListing: DirListing) => {
+    const paths = dirListing.files.filter((file) => file.isMedia).map((file) => file.path);
+    const newSummaries = await mainApi.mediaLibraryGetMediaSummaries(paths);
+    setSummaries(new Map(newSummaries.map((summary) => [summary.path, summary])));
+  }, []);
+
+  // List the current folder, then add its media files to the library in the background (this also finds files that have been moved)
+  useEffect(() => {
+    if (currentDir == null) return undefined;
+    const abortController = new AbortController();
+    const { signal } = abortController;
+
+    (async () => {
+      setListing(undefined);
+      setListingError(undefined);
+      setSummaries(new Map());
+      let dirListing: DirListing;
+      try {
+        dirListing = await listDirectory(currentDir);
+      } catch (err) {
+        if (!signal.aborted) setListingError(err instanceof Error ? err.message : String(err));
+        return;
+      }
+      if (signal.aborted) return;
+      setListing(dirListing);
+      await refreshSummaries(dirListing);
+
+      const mediaFiles = dirListing.files.filter((file) => file.isMedia);
+      let done = 0;
+      let changed = false;
+      await pMap(mediaFiles, async (file) => {
+        if (signal.aborted) return;
+        try {
+          const { media, status } = await mainApi.mediaLibraryResolveMedia(file.path);
+          if (status === 'new') {
+            // Import the segments of an existing project file
+            const projectPath = getSuffixedOutPath({ filePath: file.path, nameSuffix: 'proj.llc' });
+            if (await mainApi.pathExists(projectPath)) {
+              const project = await loadLlcProject(projectPath);
+              const segments = toLibrarySegments(project.cutSegments.map(({ start, end, name, tags }) => ({ ...createSegment({ start, end, name, tags }), segColorIndex: 0 })));
+              if (segments.length > 0) await mainApi.mediaLibraryReplaceSegments(media.id, segments);
+            }
+          }
+          if (status !== 'unchanged') changed = true;
+        } catch (err) {
+          console.warn('Failed to add file to media library', file.path, err);
+        }
+        done += 1;
+        if (!signal.aborted) setIndexingStatus(t('Indexing {{done}} / {{total}}', { done, total: mediaFiles.length }));
+      }, { concurrency: 2 });
+
+      if (signal.aborted) return;
+      setIndexingStatus(undefined);
+      if (changed) {
+        await refreshSummaries(dirListing);
+        refreshTags();
+      }
+    })().catch((err: unknown) => {
+      console.error('Failed to list folder', err);
+      setIndexingStatus(undefined);
+    });
+
+    return () => {
+      abortController.abort();
+      setIndexingStatus(undefined);
+    };
+  }, [currentDir, refreshSummaries, refreshTags, t]);
+
+  // Incremented to search again
+  const [searchVersion, setSearchVersion] = useState(0);
+
+  useEffect(() => {
+    // Results are only shown while searching
+    if (!searchActive) return undefined;
+    let canceled = false;
+    (async () => {
+      const results = await mainApi.mediaLibrarySearchSegments({ tags: searchTags, mode: searchMode, text: debouncedSearchText });
+      if (canceled) return;
+      setSearchResults(results);
+      setCheckedResults(new Set());
+    })().catch((err: unknown) => {
+      console.error('Search failed', err);
+      errorToast(t('Search failed'));
+    });
+    return () => { canceled = true; };
+  }, [debouncedSearchText, rootDir, searchActive, searchMode, searchTags, searchVersion, t]);
+
+  // Segments of the selected file
+  const selectedFilePath = selection?.type === 'file' ? selection.path : undefined;
+  const selectedFileMediaId = selectedFilePath != null ? summaries.get(selectedFilePath)?.mediaId : undefined;
+  useEffect(() => {
+    if (selectedFilePath == null || selectedFileMediaId == null) return undefined;
+    let canceled = false;
+    (async () => {
+      const segments = await mainApi.mediaLibraryGetSegments(selectedFileMediaId);
+      if (!canceled) setLoadedFileSegments({ path: selectedFilePath, segments });
+    })().catch(console.error);
+    return () => { canceled = true; };
+  }, [selectedFileMediaId, selectedFilePath]);
+  const selectedFileSegments = loadedFileSegments != null && loadedFileSegments.path === selectedFilePath ? loadedFileSegments.segments : undefined;
+
+  const navigate = useCallback((dir: string) => {
+    setCurrentDir(dir);
+    setSelection(undefined);
+    setPreviewSegment(undefined);
+  }, []);
+
+  const toggleSearchTag = useCallback((tag: string) => {
+    setSearchTags((existing) => (existing.some((t2) => t2.toLowerCase() === tag.toLowerCase()) ? existing.filter((t2) => t2.toLowerCase() !== tag.toLowerCase()) : [...existing, tag]));
+  }, []);
+
+  const clearSearch = useCallback(() => {
+    setSearchTags([]);
+    setSearchText('');
+  }, []);
+
+  const relocateMissing = useCallback(async () => {
+    if (rootDir == null || relocateAbortController != null) return;
+    const abortController = new AbortController();
+    setRelocateAbortController(abortController);
+    try {
+      setIndexingStatus(t('Looking for missing files in {{dir}}', { dir: basename(rootDir) }));
+      const files = await listFilesRecursively(rootDir, { signal: abortController.signal });
+      const { relocated, numMissing } = await mainApi.mediaLibraryRelocateMissingMedia(files.filter((path) => isMediaFile(path)));
+      setIndexingStatus(undefined);
+      remote.dialog.showMessageBox({
+        type: 'info',
+        message: t('Found {{count}} missing files', { count: relocated.length }),
+        detail: [
+          ...relocated.map(({ newPath }) => newPath),
+          ...(numMissing > 0 ? ['', t('{{count}} files are still missing. Choose a folder that contains them (the search includes subfolders).', { count: numMissing })] : []),
+        ].join('\n'),
+      });
+      setSearchVersion((v) => v + 1);
+      if (listing != null) await refreshSummaries(listing);
+    } catch (err) {
+      setIndexingStatus(undefined);
+      if (abortController.signal.aborted) return;
+      console.error('Failed to look for missing files', err);
+      errorToast(t('Failed to look for missing files'));
+    } finally {
+      setRelocateAbortController(undefined);
+    }
+  }, [listing, refreshSummaries, relocateAbortController, rootDir, t]);
+
+  const resultKey = (result: SearchResult) => `${result.mediaId}:${result.segmentIndex}`;
+  const checkedResultList = useMemo(() => (searchResults ?? []).filter((result) => checkedResults.has(resultKey(result))), [checkedResults, searchResults]);
+  const numMissingResults = useMemo(() => (searchResults ?? []).filter((result) => result.missing).length, [searchResults]);
+
+  const setResultChecked = useCallback((result: SearchResult, checked: boolean) => {
+    setCheckedResults((existing) => {
+      const newSet = new Set(existing);
+      if (checked) newSet.add(resultKey(result));
+      else newSet.delete(resultKey(result));
+      return newSet;
+    });
+  }, []);
+
+  const mergeableResults = useMemo(() => (searchResults ?? []).filter((result) => !result.missing && result.end != null), [searchResults]);
+  const allChecked = mergeableResults.length > 0 && mergeableResults.every((result) => checkedResults.has(resultKey(result)));
+
+  const openResult = useCallback((result: SearchResult) => {
+    if (result.missing || result.mediaPath == null) {
+      errorToast(t('This file is missing. Use "Find missing files" to look for it.'));
+      return;
+    }
+    onOpenMedia({ path: result.mediaPath, segmentIndex: result.segmentIndex });
+  }, [onOpenMedia, t]);
+
+  const breadcrumbs = useMemo(() => {
+    if (rootDir == null || currentDir == null) return [];
+    const rel = relative(rootDir, currentDir);
+    const parts = rel === '' ? [] : rel.split(sep);
+    const crumbs = [{ name: basename(rootDir) || rootDir, path: rootDir }];
+    let path = rootDir;
+    for (const part of parts) {
+      path = `${path}${path.endsWith(sep) ? '' : sep}${part}`;
+      crumbs.push({ name: part, path });
+    }
+    return crumbs;
+  }, [currentDir, rootDir]);
+
+  const visibleFiles = useMemo(() => (listing?.files ?? []).filter((file) => showAllFiles || file.isMedia), [listing, showAllFiles]);
+
+  const searchModeLabels: Record<TagSearchMode, string> = { all: t('All tags'), any: t('Any tag') };
+
+  let previewContent: ReactNode;
+  if (selection?.type === 'result') {
+    const { result } = selection;
+    previewContent = (
+      <>
+        {!result.missing && result.mediaPath != null ? (
+          <Preview key={result.mediaPath} path={result.mediaPath} start={result.start} end={result.end} />
+        ) : (
+          <div style={{ padding: '1em', color: dangerColor }}><FaExclamationTriangle /> {t('This file is missing. Use "Find missing files" to look for it.')}</div>
+        )}
+        <div style={{ padding: '.5em', overflow: 'auto' }}>
+          <div style={{ fontWeight: 'bold', wordBreak: 'break-all' }}>{result.mediaPath != null ? basename(result.mediaPath) : '?'}</div>
+          <div className={styles['muted']} style={{ wordBreak: 'break-all', fontSize: '.85em' }}>{result.mediaPath != null ? dirname(result.mediaPath) : ''}</div>
+          <div style={{ marginTop: '.5em' }}>{result.name || <span className={styles['muted']}>{t('Segment {{index}}', { index: result.segmentIndex + 1 })}</span>}</div>
+          <div>{formatTime(result.start)}{result.end != null && ` – ${formatTime(result.end)}`}</div>
+          <div style={{ marginTop: '.3em' }}><TagChips tags={result.tags} /></div>
+          <Button style={{ marginTop: '1em', padding: '.3em 1em' }} disabled={result.missing} onClick={() => openResult(result)}><FaPlay style={{ fontSize: '.8em' }} /> {t('Open and jump to segment')}</Button>
+        </div>
+      </>
+    );
+  } else if (selection?.type === 'file') {
+    const { path } = selection;
+    previewContent = (
+      <>
+        <Preview key={path} path={path} start={previewSegment?.start ?? 0} end={previewSegment?.end} />
+        <div style={{ padding: '.5em', overflow: 'auto', flexGrow: 1 }}>
+          <div style={{ fontWeight: 'bold', wordBreak: 'break-all' }}>{basename(path)}</div>
+          <Button style={{ margin: '.5em 0', padding: '.3em 1em' }} onClick={() => onOpenMedia({ path })}><FaPlay style={{ fontSize: '.8em' }} /> {t('Open')}</Button>
+          {selectedFileSegments != null && selectedFileSegments.length > 0 && (
+            <table className={styles['table']}>
+              <tbody>
+                {selectedFileSegments.map((segment, index) => (
+                  <tr
+                    // Segments have no ID, and the list only changes when another file is selected
+                    // eslint-disable-next-line react/no-array-index-key
+                    key={index}
+                    className={styles['row']}
+                    onClick={() => setPreviewSegment({ start: segment.start, end: segment.end })}
+                    onDoubleClick={() => onOpenMedia({ path, segmentIndex: index })}
+                    title={t('Click to preview, double click to open')}
+                  >
+                    <td style={{ whiteSpace: 'nowrap' }}>{formatTime(segment.start)}{segment.end != null && ` – ${formatTime(segment.end)}`}</td>
+                    <td>{segment.name} <TagChips tags={getSimpleTags(segment.tags)} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <div className={styles['root']}>
+      <div className={styles['header']}>
+        <span className={styles['title']}>{t('Media manager')}</span>
+        <Button style={{ padding: '.2em .8em' }} onClick={chooseRootDir} title={rootDir}>
+          <FaFolderOpen style={{ verticalAlign: 'middle' }} /> {rootDir != null ? basename(rootDir) || rootDir : t('Choose folder')}
+        </Button>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '.3em', flexGrow: 1, minWidth: '15em' }}>
+          <FaSearch style={{ opacity: 0.6 }} />
+          <TextInput style={{ padding: '.3em .5em', fontSize: '1em' }} value={searchText} onChange={(e) => setSearchText(e.target.value)} placeholder={t('Search segment names and file names')} />
+        </div>
+
+        <Button style={{ padding: '.2em .8em' }} onClick={() => setSearchMode((m) => (m === 'all' ? 'any' : 'all'))} title={t('How to combine the selected tags')}>
+          {searchModeLabels[searchMode]}
+        </Button>
+        {searchActive && <Button style={{ padding: '.2em .8em' }} onClick={clearSearch}>{t('Clear search')}</Button>}
+
+        <Button
+          style={{ padding: '.2em .8em' }}
+          onClick={relocateAbortController != null ? () => relocateAbortController.abort() : relocateMissing}
+          disabled={rootDir == null}
+          title={t('Look for files that have been moved, in the chosen folder and its subfolders')}
+        >
+          {relocateAbortController != null && t('Cancel')}
+          {relocateAbortController == null && t('Find missing files')}
+        </Button>
+
+        <FaTimes role="button" style={{ cursor: 'pointer', fontSize: '1.3em', padding: '.2em' }} onClick={onClose} title={t('Close media manager')} />
+      </div>
+
+      <div className={styles['tagBar']}>
+        <span className={styles['muted']}>{t('Tags')}:</span>
+        {libraryTags.length === 0 && <span className={styles['muted']}>{t('No tags yet. Add tags to segments with "Add tags to selected segments" (in the segment list menu or with a keyboard shortcut).')}</span>}
+        {libraryTags.map(({ name, count }) => {
+          const active = searchTags.some((tag) => tag.toLowerCase() === name.toLowerCase());
+          return (
+            <span
+              key={name}
+              role="button"
+              className={[styles['chipButton'], ...(active ? [styles['chipActive']] : [])].join(' ')}
+              onClick={() => toggleSearchTag(name)}
+            >
+              #{name} <span style={{ opacity: 0.6 }}>{count}</span>
+            </span>
+          );
+        })}
+      </div>
+
+      <div className={styles['body']}>
+        <div className={styles['tree']} role="tree">
+          {rootDir != null && currentDir != null && (
+            <DirTreeNode key={rootDir} path={rootDir} name={basename(rootDir) || rootDir} depth={0} currentDir={currentDir} onNavigate={navigate} />
+          )}
+        </div>
+
+        <div className={styles['main']}>
+          {searchActive ? (
+            <>
+              <div className={styles['breadcrumbs']}>
+                <span>{t('Search results')}: {searchResults?.length ?? '…'}</span>
+                {numMissingResults > 0 && <span style={{ color: dangerColor, marginLeft: '1em' }}><FaExclamationTriangle /> {t('{{count}} results are in missing files', { count: numMissingResults })}</span>}
+              </div>
+              <div className={styles['list']}>
+                {searchResults != null && searchResults.length === 0 && <div className={styles['empty']}>{t('No segments found')}</div>}
+                {searchResults != null && searchResults.length > 0 && (
+                  <table className={styles['table']}>
+                    <thead>
+                      <tr>
+                        <th style={{ width: '2em' }}>
+                          <Checkbox checked={allChecked} onCheckedChange={(checked) => setCheckedResults(checked === true ? new Set(mergeableResults.map((r) => resultKey(r))) : new Set())} title={t('Check all')} />
+                        </th>
+                        <th>{t('File')}</th>
+                        <th>{t('Segment')}</th>
+                        <th>{t('Time')}</th>
+                        <th>{t('Tags')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {searchResults.map((result) => {
+                        const key = resultKey(result);
+                        const selected = selection?.type === 'result' && resultKey(selection.result) === key;
+                        return (
+                          <tr
+                            key={key}
+                            className={[styles['row'], ...(selected ? [styles['rowSelected']] : [])].join(' ')}
+                            onClick={() => setSelection({ type: 'result', result })}
+                            onDoubleClick={() => openResult(result)}
+                            style={result.missing ? { color: dangerColor } : undefined}
+                          >
+                            <td onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+                              <Checkbox checked={checkedResults.has(key)} disabled={result.missing || result.end == null} onCheckedChange={(checked) => setResultChecked(result, checked === true)} />
+                            </td>
+                            <td title={result.mediaPath} style={{ wordBreak: 'break-all' }}>
+                              {result.missing && <FaExclamationTriangle title={t('Missing file')} style={{ marginRight: '.3em' }} />}
+                              {result.mediaPath != null ? basename(result.mediaPath) : '?'}
+                            </td>
+                            <td>{result.name || <span className={styles['muted']}>{result.segmentIndex + 1}</span>}</td>
+                            <td style={{ whiteSpace: 'nowrap' }}>{formatTime(result.start)}{result.end != null && ` – ${formatTime(result.end)}`}</td>
+                            <td><TagChips tags={result.tags} /></td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+              <div className={styles['footer']}>
+                <Button style={{ padding: '.2em .8em' }} disabled={checkedResultList.length === 0} onClick={() => onMergeSegments(checkedResultList)}>
+                  <AiOutlineMergeCells style={{ verticalAlign: 'middle' }} /> {t('Merge checked segments ({{count}})', { count: checkedResultList.length })}
+                </Button>
+                <span className={styles['muted']}>{t('Double click a segment to open it')}</span>
+                <span style={{ flexGrow: 1 }} />
+                {indexingStatus != null && <span className={styles['muted']}>{indexingStatus}</span>}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className={styles['breadcrumbs']}>
+                {breadcrumbs.map((crumb, i) => (
+                  <span key={crumb.path}>
+                    {i > 0 && <span className={styles['muted']}> / </span>}
+                    <span role="button" className={styles['crumb']} onClick={() => navigate(crumb.path)}>{crumb.name}</span>
+                  </span>
+                ))}
+              </div>
+              <div className={styles['list']}>
+                {rootDir == null && (
+                  <div className={styles['empty']}>
+                    <Button style={{ padding: '.4em 1.5em' }} onClick={chooseRootDir}>{t('Choose folder')}</Button>
+                  </div>
+                )}
+                {listingError != null && <div className={styles['empty']} style={{ color: dangerColor }}>{listingError}</div>}
+                {listing != null && listing.dirs.length === 0 && visibleFiles.length === 0 && <div className={styles['empty']}>{t('This folder is empty')}</div>}
+                {listing != null && (listing.dirs.length > 0 || visibleFiles.length > 0) && (
+                  <table className={styles['table']}>
+                    <thead>
+                      <tr>
+                        <th>{t('Name')}</th>
+                        <th style={{ width: '6em' }}>{t('Size')}</th>
+                        <th style={{ width: '5em' }}>{t('Segments')}</th>
+                        <th>{t('Tags')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {listing.dirs.map((dir) => (
+                        <tr key={dir.path} className={styles['row']} onDoubleClick={() => navigate(dir.path)} title={t('Double click to open the folder')}>
+                          <td><FaFolder style={{ color: 'var(--amber-9)', marginRight: '.4em', verticalAlign: 'middle' }} />{dir.name}</td>
+                          <td />
+                          <td />
+                          <td />
+                        </tr>
+                      ))}
+                      {visibleFiles.map((file) => {
+                        const summary = summaries.get(file.path);
+                        const selected = selection?.type === 'file' && selection.path === file.path;
+                        return (
+                          <tr
+                            key={file.path}
+                            className={[styles['row'], ...(selected ? [styles['rowSelected']] : [])].join(' ')}
+                            onClick={() => {
+                              if (!file.isMedia) return;
+                              setSelection({ type: 'file', path: file.path });
+                              setPreviewSegment(undefined);
+                            }}
+                            onDoubleClick={() => file.isMedia && onOpenMedia({ path: file.path })}
+                            title={file.isMedia ? t('Double click to open') : undefined}
+                            style={file.isMedia ? undefined : { opacity: 0.5 }}
+                          >
+                            <td style={{ wordBreak: 'break-all' }}>
+                              {file.isMedia ? <FaFileVideo style={{ marginRight: '.4em', verticalAlign: 'middle', color: 'var(--cyan-9)' }} /> : <FaFile style={{ marginRight: '.4em', verticalAlign: 'middle' }} />}
+                              {file.name}
+                            </td>
+                            <td style={{ whiteSpace: 'nowrap' }}>{prettyBytes(file.size, { maximumFractionDigits: 1 })}</td>
+                            <td>{summary != null && summary.segmentCount > 0 ? summary.segmentCount : ''}</td>
+                            <td><TagChips tags={summary?.tags ?? []} /></td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+              <div className={styles['footer']}>
+                <Checkbox checked={showAllFiles} onCheckedChange={(checked) => setShowAllFiles(checked === true)} label={t('Show all files')} />
+                <span style={{ flexGrow: 1 }} />
+                {indexingStatus != null && <span className={styles['muted']}>{indexingStatus}</span>}
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Always shown, so that the list doesn't change its layout between the two clicks of a double click */}
+        <div className={styles['preview']}>
+          {previewContent ?? <div className={styles['empty']}>{t('Select a file or a segment to preview it')}</div>}
+        </div>
+      </div>
+    </div>
+  );
+}

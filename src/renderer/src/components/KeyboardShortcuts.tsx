@@ -371,6 +371,10 @@ const KeyboardShortcuts = memo(({
         name: t('Edit current segment tags'),
         category: segmentsAndCutpointsCategory,
       },
+      addSimpleTagToSelectedSegments: {
+        name: t('Add tags to selected segments'),
+        category: segmentsAndCutpointsCategory,
+      },
       splitCurrentSegment: {
         name: t('Split segment at cursor'),
         category: segmentsAndCutpointsCategory,
@@ -726,6 +730,10 @@ const KeyboardShortcuts = memo(({
       },
       scanFolderForUnsupportedFiles: {
         name: t('Scan folder for unsupported files'),
+        category: otherCategory,
+      },
+      toggleMediaManager: {
+        name: t('Media manager'),
         category: otherCategory,
       },
       toggleFullscreenVideo: {

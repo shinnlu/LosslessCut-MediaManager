@@ -19,6 +19,7 @@ import useActionTitle from './hooks/useActionTitle';
 import { saveColor, controlsBackground, primaryTextColor, darkModeTransition } from './colors';
 import { useSegColors } from './contexts';
 import { getSegmentTags } from './segments';
+import { isSimpleTagKey } from '../../common/simpleTags';
 import TagEditor, { cancelTagEditOnEscape } from './components/TagEditor';
 import type { ContextMenuTemplate, DefiniteSegmentBase, FormatTimecode, GetFrameCount, InverseCutSegment, SegmentBase, SegmentColorIndex, SegmentTags, StateSegment } from './types';
 import type { UseSegments } from './hooks/useSegments';
@@ -48,6 +49,7 @@ const Segment = memo(({
   onRemoveSelected,
   onRemoveUnfinished,
   onLabelSelectedSegments,
+  onAddTagsToSelectedSegments,
   onReorderPress,
   onLabelPress,
   selected,
@@ -81,6 +83,7 @@ const Segment = memo(({
   onRemoveSelected: UseSegments['removeSelectedSegments'],
   onRemoveUnfinished: UseSegments['removeUnfinishedSegments'],
   onLabelSelectedSegments: UseSegments['labelSelectedSegments'],
+  onAddTagsToSelectedSegments: UseSegments['addSimpleTagsToSelectedSegments'],
   onReorderPress: (i: number) => Promise<void>,
   onLabelPress: UseSegments['labelSegment'],
   selected: boolean | undefined,
@@ -137,6 +140,7 @@ const Segment = memo(({
       { type: 'separator' },
 
       { label: t('Label selected segments'), click: onLabelSelectedSegments },
+      { label: t('Add tags to selected segments'), click: onAddTagsToSelectedSegments },
       { label: t('Edit segments by expression'), click: () => onMutateSegmentsByExpr() },
       { label: t('Extract frames from selected segments as image files'), click: onExtractSelectedSegmentsFramesAsImages },
       { label: t('Remove selected segments'), click: onRemoveSelected },
@@ -153,7 +157,7 @@ const Segment = memo(({
       { label: t('Segment tags'), click: () => onEditSegmentTags(index) },
       { label: t('Extract segment frames as image files'), click: () => onExtractSegmentsFramesAsImages([seg]) },
     ];
-  }, [invertCutSegments, t, addSegment, onLabelSelectedSegments, onRemoveSelected, onRemoveUnfinished, onExtractSelectedSegmentsFramesAsImages, updateSegOrder, index, jumpSegStart, jumpSegEnd, onLabelPress, onRemovePress, onDuplicateSegmentClick, seg, onSelectSingleSegment, onSelectAllSegments, onDeselectAllSegments, onSelectAllMarkers, onSelectSegmentsByLabel, onSelectSegmentsByExpr, onInvertSelectedSegments, onMutateSegmentsByExpr, onReorderPress, onEditSegmentTags, onExtractSegmentsFramesAsImages]);
+  }, [invertCutSegments, t, addSegment, onLabelSelectedSegments, onAddTagsToSelectedSegments, onRemoveSelected, onRemoveUnfinished, onExtractSelectedSegmentsFramesAsImages, updateSegOrder, index, jumpSegStart, jumpSegEnd, onLabelPress, onRemovePress, onDuplicateSegmentClick, seg, onSelectSingleSegment, onSelectAllSegments, onDeselectAllSegments, onSelectAllMarkers, onSelectSegmentsByLabel, onSelectSegmentsByExpr, onInvertSelectedSegments, onMutateSegmentsByExpr, onReorderPress, onEditSegmentTags, onExtractSegmentsFramesAsImages]);
 
   useContextMenu(ref, contextMenuTemplate);
 
@@ -266,7 +270,10 @@ const Segment = memo(({
 
       {'name' in seg && seg.name && <span style={{ fontSize: '.75em', color: primaryTextColor, marginRight: '.3em' }}>{seg.name}</span>}
       {Object.entries(tags).map(([name, value]) => (
-        <span style={{ fontSize: '.7em', backgroundColor: 'var(--gray-5)', color: 'var(--gray-12)', borderRadius: '.4em', padding: '0 .2em', marginRight: '.1em' }} key={name}>{name}:<b>{value}</b></span>
+        isSimpleTagKey(name)
+          // Simple tags, e.g. "#goal" (for the media manager)
+          ? <span style={{ fontSize: '.7em', backgroundColor: 'var(--cyan-5)', color: 'var(--gray-12)', borderRadius: '1em', padding: '0 .4em', marginRight: '.1em' }} key={name}>{name}</span>
+          : <span style={{ fontSize: '.7em', backgroundColor: 'var(--gray-5)', color: 'var(--gray-12)', borderRadius: '.4em', padding: '0 .2em', marginRight: '.1em' }} key={name}>{name}:<b>{value}</b></span>
       ))}
 
       {duration != null && (
@@ -327,6 +334,7 @@ function SegmentList({
   onExtractSegmentsFramesAsImages,
   onExtractSelectedSegmentsFramesAsImages,
   onLabelSelectedSegments,
+  onAddTagsToSelectedSegments,
   onInvertSelectedSegments,
   onDuplicateSegmentClick,
   jumpSegStart,
@@ -369,6 +377,7 @@ function SegmentList({
   onExtractSegmentsFramesAsImages: (segments: Pick<SegmentBase, 'start' | 'end'>[]) => Promise<void>,
   onExtractSelectedSegmentsFramesAsImages: () => void,
   onLabelSelectedSegments: UseSegments['labelSelectedSegments'],
+  onAddTagsToSelectedSegments: UseSegments['addSimpleTagsToSelectedSegments'],
   onInvertSelectedSegments: UseSegments['invertSelectedSegments'],
   onDuplicateSegmentClick: UseSegments['duplicateSegment'],
   jumpSegStart: (index: number) => void,
@@ -607,6 +616,7 @@ function SegmentList({
         onExtractSegmentsFramesAsImages={onExtractSegmentsFramesAsImages}
         onExtractSelectedSegmentsFramesAsImages={onExtractSelectedSegmentsFramesAsImages}
         onLabelSelectedSegments={onLabelSelectedSegments}
+        onAddTagsToSelectedSegments={onAddTagsToSelectedSegments}
         onSelectAllMarkers={onSelectAllMarkers}
         onInvertSelectedSegments={onInvertSelectedSegments}
         onDuplicateSegmentClick={onDuplicateSegmentClick}

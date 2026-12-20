@@ -12,6 +12,8 @@ import yargsParser from 'yargs-parser';
 import JSON5 from 'json5';
 import remote from '@electron/remote/main/index.js';
 import { readFile, stat } from 'node:fs/promises';
+import { existsSync, mkdirSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import assert from 'node:assert';
 import timers from 'node:timers/promises';
@@ -42,6 +44,8 @@ import * as ffmpeg from './ffmpeg.js';
 import * as compatPlayer from './compatPlayer.js';
 import { downloadMediaUrl } from './ffmpeg.js';
 import { hasDisabledNetworking, setDisableNetworking } from './networking.js';
+import { createMediaLibrary } from './mediaLibrary.js';
+import type { MediaLibrary } from './mediaLibrary.js';
 
 
 electronUnhandled({ showDialog: true, logger: (err) => logger.error('electron-unhandled', err) });
@@ -71,6 +75,62 @@ let filesToOpen: string[] = [];
 // Keep a global reference of the window object, if you don't, the window will
 // be closed automatically when the JavaScript object is garbage collected.
 let mainWindow: BrowserWindow | null;
+
+// The database of the "Media manager" is kept in a hidden .losslesscut folder inside the folder that the media manager has opened (mediaManagerLastDir),
+// so each folder has its own database, which moves along with the folder. It's opened when it's first used, and reopened when another folder is chosen.
+const mediaLibraryDbName = 'media-library.sqlite';
+let mediaLibrary: { library: MediaLibrary, rootDir: string } | undefined;
+
+function closeMediaLibrary() {
+  try {
+    mediaLibrary?.library.close();
+  } catch (err) {
+    logger.error('Failed to close media library', err);
+  }
+  mediaLibrary = undefined;
+}
+
+function getMediaLibrary() {
+  const rootDir = configStore.get('mediaManagerLastDir');
+  // Don't create the folder if it's gone (e.g. a drive that isn't connected)
+  if (rootDir == null || !existsSync(rootDir)) {
+    closeMediaLibrary();
+    return undefined;
+  }
+  if (mediaLibrary?.rootDir === rootDir) return mediaLibrary.library;
+
+  closeMediaLibrary();
+
+  const dataDir = join(rootDir, '.losslesscut');
+  const dbPath = join(dataDir, mediaLibraryDbName);
+  const isNew = !existsSync(dbPath);
+  mkdirSync(dataDir, { recursive: true });
+  if (isNew && process.platform === 'win32') {
+    // Dot folders aren't hidden on Windows
+    execFile('attrib', ['+h', dataDir], (err) => { if (err) logger.warn('Failed to hide folder', dataDir, err); });
+  }
+
+  const library = createMediaLibrary(dbPath, { rootDir });
+  mediaLibrary = { library, rootDir };
+
+  // Earlier versions kept one database for all folders next to the config file. Copy over what belongs to this folder
+  const oldDbPath = join(configStore.getConfigDir(), mediaLibraryDbName);
+  if (isNew && existsSync(oldDbPath)) {
+    try {
+      const numImported = library.importFromLibrary(oldDbPath);
+      logger.info('Imported', numImported, 'files into the media library of', rootDir);
+    } catch (err) {
+      logger.error('Failed to import the old media library', err);
+    }
+  }
+  return library;
+}
+
+function requireMediaLibrary() {
+  const library = getMediaLibrary();
+  if (library == null) throw new Error('No media manager folder has been chosen');
+  return library;
+}
 
 let askBeforeClose = false;
 let rendererReady = false;
@@ -348,6 +408,10 @@ async function init() {
       app.quit();
     });
 
+    app.on('will-quit', () => {
+      closeMediaLibrary();
+    });
+
     app.on('activate', () => {
       // On OS X it's common to re-create a window in the app when the
       // dock icon is clicked and there are no other windows open.
@@ -472,6 +536,14 @@ function sendOsNotification(options: NotificationConstructorOptions) {
 
 const remoteApi = {
   pathExists,
+  mediaLibraryResolveMedia: (path: string) => requireMediaLibrary().resolveMedia(path),
+  mediaLibraryGetMediaByPath: (path: string) => getMediaLibrary()?.getMediaByPath(path),
+  mediaLibraryGetSegments: (...args: Parameters<MediaLibrary['getSegments']>) => requireMediaLibrary().getSegments(...args),
+  mediaLibraryReplaceSegments: (...args: Parameters<MediaLibrary['replaceSegments']>) => requireMediaLibrary().replaceSegments(...args),
+  mediaLibraryGetMediaSummaries: (...args: Parameters<MediaLibrary['getMediaSummaries']>) => getMediaLibrary()?.getMediaSummaries(...args) ?? [],
+  mediaLibraryListTags: () => getMediaLibrary()?.listTags() ?? [],
+  mediaLibrarySearchSegments: (...args: Parameters<MediaLibrary['searchSegments']>) => getMediaLibrary()?.searchSegments(...args) ?? [],
+  mediaLibraryRelocateMissingMedia: (...args: Parameters<MediaLibrary['relocateMissingMedia']>) => requireMediaLibrary().relocateMissingMedia(...args),
   downloadMediaUrl,
   fileTypeFromFile,
   focusWindow,

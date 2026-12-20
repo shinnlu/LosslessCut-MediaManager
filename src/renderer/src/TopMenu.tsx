@@ -1,7 +1,7 @@
 import type { CSSProperties, ReactNode } from 'react';
 import { memo, useCallback, useEffect, useRef } from 'react';
 import { IoIosSettings } from 'react-icons/io';
-import { FaFilter, FaList, FaLock, FaMoon, FaSun, FaUnlock } from 'react-icons/fa';
+import { FaFilter, FaList, FaLock, FaMoon, FaPhotoVideo, FaSun, FaUnlock } from 'react-icons/fa';
 import { useTranslation } from 'react-i18next';
 import Button from './components/Button';
 
@@ -35,6 +35,7 @@ function TopMenu({
   selectedSegments,
   isCustomFormatSelected,
   toggleDarkMode,
+  onBackToMediaManager,
 }: {
   filePath: string | undefined,
   fileFormat: string | undefined,
@@ -49,6 +50,7 @@ function TopMenu({
   selectedSegments: unknown[],
   isCustomFormatSelected: boolean,
   toggleDarkMode: () => void,
+  onBackToMediaManager: () => void,
 }) {
   const { t } = useTranslation();
   const { customOutDir, setCustomOutDir, simpleMode, outFormatLocked, setOutFormatLocked, darkMode } = useUserSettings();
@@ -136,6 +138,12 @@ function TopMenu({
 
       {filePath && (
         <ExportModeButton selectedSegments={selectedSegments} style={exportModeStyle} />
+      )}
+
+      {filePath && (
+        <Button onClick={onBackToMediaManager} title={actionTitle(t('Close the file and go back to the media manager'), 'toggleMediaManager')}>
+          <FaPhotoVideo style={{ verticalAlign: 'middle', fontSize: '.9em', marginRight: '.3em' }} />{t('Media manager')}
+        </Button>
       )}
 
       {!simpleMode && (

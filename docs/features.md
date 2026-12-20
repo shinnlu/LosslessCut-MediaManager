@@ -29,7 +29,7 @@ Lossless cuts can only start at a keyframe, so a cut starts at the keyframe befo
 - Detect black scenes, silent audio and scene changes, and create segments from them
 - Create segments from keyframes, and from the file's chapters
 - Invert, split, duplicate, shift, shuffle and combine segments, fill the gaps between them, and align them to keyframes
-- Give segments labels and tags
+- Give segments labels and tags, including simple tags like `#goal`: a tag panel next to the segment list shows all tags, to add one to (or remove it from) the current segment with a click, add new ones, or remove a tag from all segments
 - Select and change segments with a JavaScript-based [expression language](expressions.md)
 - [Import](index.md#importexport-projects) segments from MP4/MKV chapters, CSV, EDL (MPlayer, CMX 3600), YouTube chapters, Cutlist, CUE, DaVinci Resolve/Final Cut Pro XML, FCPXML, PotPlayer bookmarks, SRT subtitles, OpenTimelineIO and DV Analyzer
 - Export segments as CSV, TSV/TXT, SRT subtitles or YouTube chapter timestamps
@@ -42,6 +42,7 @@ Lossless cuts can only start at a keyframe, so a cut starts at the keyframe befo
 - Lossless merge/concatenation of files with identical codec parameters (for example from the same camera)
 - Checks that the files are compatible before merging
 - Optionally create chapters from the merged files
+- Merge segments from different files (found by their tags in the media manager) into one highlights file, with a chapter for each segment
 
 ## Tracks
 
@@ -86,6 +87,7 @@ Lossless cuts can only start at a keyframe, so a cut starts at the keyframe befo
 - Scan a folder (including subfolders) for files with codecs that can't be played back natively, and add them to the batch list to convert them. The scan is remembered in a record file in the folder, so an aborted scan can be continued later without scanning the completed folders again (records of subfolders that were scanned on their own can also be loaded). Folders named "不支援" are not scanned
 - Check files in the batch list and move them to another folder (files with the same name get a new name)
 - Corrupt files that the folder scan finds (and files it skipped) are listed in a separate "Problem files" tab next to the batch list, from where they can also be moved to another folder
+- Media manager (in the menu bar, or the Media manager button above the player, which closes the current file): browse a folder and its subfolders, see the segments and tags of each file, and double click a file to open it. Search the segments of all files by their tags (all or any of the chosen tags) and names, preview them, and open a file at a segment. Segments and tags are kept in a database together with a fingerprint of each file, so files that have been moved or renamed are found again. The database is kept in a hidden `.losslesscut` folder inside the chosen folder, with paths relative to it, so it moves along when the whole folder is moved (e.g. to another computer or drive)
 - Keyboard shortcut workflow, with customizable shortcuts
 - See the FFmpeg commands that were run, so you can change and re-run them on the command line
 - Basic [CLI](cli.md) and [HTTP API](api.md)
@@ -123,5 +125,6 @@ Everything here is lossless unless noted.
 - Cut away the silent parts of an audio or video file
 - Split a video into parts of a maximum length, for example for a social media platform's limit
 - Tag segments, then use the tags to organize them, or to create an output folder structure for them
+- Tag the highlights in a folder of videos, find all segments with a tag across all the videos, and merge them into a highlights video
 - Mark moments with markers and take a screenshot of each (not lossless)
 - Convert a video, or parts of it, into image files (not lossless)

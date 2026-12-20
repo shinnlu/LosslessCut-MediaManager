@@ -1,0 +1,183 @@
+.root {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--gray-1);
+  color: var(--gray-12);
+  font-size: .9em;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: .5em;
+  padding: .4em .6em;
+  background-color: var(--gray-3);
+  border-bottom: 1px solid var(--gray-6);
+  flex-wrap: wrap;
+}
+
+.title {
+  font-weight: bold;
+  font-size: 1.1em;
+  margin-right: .5em;
+  white-space: nowrap;
+}
+
+.tagBar {
+  display: flex;
+  align-items: center;
+  gap: .3em;
+  padding: .3em .6em;
+  border-bottom: 1px solid var(--gray-6);
+  overflow-x: auto;
+  white-space: nowrap;
+  min-height: 2em;
+}
+
+.body {
+  flex-grow: 1;
+  display: flex;
+  overflow: hidden;
+}
+
+.tree {
+  width: min(16em, 20%);
+  flex-shrink: 0;
+  overflow: auto;
+  border-right: 1px solid var(--gray-6);
+  padding: .3em 0;
+}
+
+.treeItem {
+  display: flex;
+  align-items: center;
+  gap: .2em;
+  padding: .15em .3em;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.treeItem:hover, .row:hover {
+  background-color: var(--gray-4);
+}
+
+.treeItemActive, .rowSelected, .rowSelected:hover {
+  background-color: var(--cyan-5);
+}
+
+.main {
+  flex-grow: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.breadcrumbs {
+  display: flex;
+  align-items: center;
+  gap: .2em;
+  padding: .3em .6em;
+  border-bottom: 1px solid var(--gray-5);
+  flex-wrap: wrap;
+}
+
+.crumb {
+  cursor: pointer;
+  color: var(--cyan-11);
+}
+
+.list {
+  flex-grow: 1;
+  overflow: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th {
+  position: sticky;
+  top: 0;
+  text-align: left;
+  font-weight: normal;
+  opacity: .7;
+  background-color: var(--gray-2);
+  padding: .3em .5em;
+  border-bottom: 1px solid var(--gray-6);
+}
+
+.table td {
+  padding: .25em .5em;
+  border-bottom: 1px solid var(--gray-3);
+  vertical-align: middle;
+}
+
+.row {
+  cursor: default;
+  user-select: none;
+}
+
+.chip {
+  display: inline-block;
+  padding: .05em .5em;
+  margin: .1em .2em .1em 0;
+  border-radius: 1em;
+  background-color: var(--gray-5);
+  font-size: .85em;
+  white-space: nowrap;
+}
+
+.chipButton {
+  composes: chip;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.chipButton:hover {
+  border-color: var(--gray-8);
+}
+
+.chipActive, .chipActive:hover {
+  background-color: var(--cyan-9);
+  color: white;
+}
+
+.preview {
+  /* Leave room for the list in small windows */
+  width: min(26em, 35%);
+  flex-shrink: 0;
+  border-left: 1px solid var(--gray-6);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.previewVideo {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background-color: black;
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  gap: .5em;
+  padding: .3em .6em;
+  border-top: 1px solid var(--gray-6);
+  background-color: var(--gray-2);
+  min-height: 2.2em;
+}
+
+.muted {
+  opacity: .6;
+}
+
+.empty {
+  padding: 2em;
+  text-align: center;
+  opacity: .6;
+}

@@ -452,6 +452,21 @@ export default ({ app, mainWindow, newVersion, isStoreBuild, openExternal }: {
         { role: 'toggleDevTools', label: esc(t('Toggle Developer Tools')) },
       ],
     },
+    // Top level menu item. On macOS top level items can't be clicked, so it gets a submenu there
+    process.platform === 'darwin' ? {
+      label: esc(t('Media manager')),
+      submenu: [{
+        label: esc(t('Open media manager')),
+        click() {
+          mainWindow.webContents.send('toggleMediaManager');
+        },
+      }],
+    } : {
+      label: esc(t('Media manager')),
+      click() {
+        mainWindow.webContents.send('toggleMediaManager');
+      },
+    },
     {
       role: 'help',
       label: esc(t('Help')),

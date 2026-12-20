@@ -12,7 +12,7 @@ import TextInput from '../components/TextInput';
 import { detectSceneChanges as ffmpegDetectSceneChanges, readFrames, mapTimesToSegments, findKeyframeNearTime } from '../ffmpeg';
 import { getFileSize, shuffleArray } from '../util';
 import { errorToast } from '../swal';
-import { createNumSegments as createNumSegmentsDialog, createFixedByteSixedSegments as createFixedByteSixedSegmentsDialog, createRandomSegments as createRandomSegmentsDialog, labelSegmentDialog, askForAlignSegments, selectSegmentsByLabelDialog, askForSegmentDuration, toastError } from '../dialogs';
+import { createNumSegments as createNumSegmentsDialog, createFixedByteSixedSegments as createFixedByteSixedSegmentsDialog, createRandomSegments as createRandomSegmentsDialog, labelSegmentDialog, askForAlignSegments, selectSegmentsByLabelDialog, askForSegmentDuration, toastError, addSimpleTagsDialog } from '../dialogs';
 import { createSegment, sortSegments, invertSegments, combineOverlappingSegments as combineOverlappingSegments2, combineSelectedSegments as combineSelectedSegments2, isDurationValid, addSegmentColorIndex, filterNonMarkers, makeDurationSegments, isInitialSegment } from '../segments';
 import type { FfmpegDialog } from '../ffmpegParameters';
 import { parameters as allFfmpegParameters, getHint, getLabel } from '../ffmpegParameters';
@@ -32,6 +32,7 @@ import { UserFacingError } from '../../errors';
 import { editSegmentByExpressionHelpUrl, selectSegmentByExpressionHelpUrl } from '../../../common/constants';
 import type { Segment as ScopeSegment } from '../../../common/userTypes';
 import type { FfmpegHwAccel } from '../../../common/types';
+import { addSimpleTags, getSimpleTags, parseSimpleTagsInput, removeSimpleTag } from '../../../common/simpleTags';
 import mainApi from '../mainApi';
 
 const remote = window.require('@electron/remote');
@@ -888,6 +889,50 @@ function useSegments({ filePath, workingRef, setWorking, setProgress, videoStrea
     }));
   }, [maxLabelLength, selectedSegments, safeSetCutSegments]);
 
+  // Adds simple tags (e.g. "#goal") to the selected segments
+  const addSimpleTagsToSelectedSegments = useCallback(async () => {
+    if (selectedSegments.length === 0) return;
+    const existingTags = await mainApi.mediaLibraryListTags().then((tags) => tags.map(({ name }) => name)).catch((err: unknown) => {
+      console.error('Failed to list media library tags', err);
+      return [];
+    });
+    const value = await addSimpleTagsDialog({ existingTags });
+    if (value == null) return;
+    const names = parseSimpleTagsInput(value);
+    if (names.length === 0) return;
+    safeSetCutSegments((existingSegments) => existingSegments.map((existingSegment) => {
+      if (!existingSegment.selected) return existingSegment;
+      return { ...existingSegment, tags: addSimpleTags(existingSegment.tags, names) };
+    }));
+  }, [selectedSegments.length, safeSetCutSegments]);
+
+  // Adds a simple tag to a segment, or removes it if the segment already has it
+  const toggleSimpleTagOnSegment = useCallback((index: number, name: string) => {
+    safeSetCutSegments((existingSegments) => existingSegments.map((existingSegment, i) => {
+      if (i !== index) return existingSegment;
+      const has = getSimpleTags(existingSegment.tags).includes(name);
+      return { ...existingSegment, tags: has ? removeSimpleTag(existingSegment.tags, name) : addSimpleTags(existingSegment.tags, [name]) };
+    }));
+  }, [safeSetCutSegments]);
+
+  const addSimpleTagsToSegment = useCallback((index: number, names: string[]) => {
+    safeSetCutSegments((existingSegments) => existingSegments.map((existingSegment, i) => (
+      i === index ? { ...existingSegment, tags: addSimpleTags(existingSegment.tags, names) } : existingSegment
+    )));
+  }, [safeSetCutSegments]);
+
+  const addSimpleTagToSelectedSegments = useCallback((name: string) => {
+    safeSetCutSegments((existingSegments) => existingSegments.map((existingSegment) => (
+      existingSegment.selected ? { ...existingSegment, tags: addSimpleTags(existingSegment.tags, [name]) } : existingSegment
+    )));
+  }, [safeSetCutSegments]);
+
+  const removeSimpleTagFromAllSegments = useCallback((name: string) => {
+    safeSetCutSegments((existingSegments) => existingSegments.map((existingSegment) => (
+      getSimpleTags(existingSegment.tags).includes(name) ? { ...existingSegment, tags: removeSimpleTag(existingSegment.tags, name) } : existingSegment
+    )));
+  }, [safeSetCutSegments]);
+
   const maybeCreateFullLengthSegment = useCallback((newFileDuration: number) => {
     // don't use safeSetCutSegments because we want to set initial: true
     setCutSegments((existing) => {
@@ -1006,6 +1051,11 @@ function useSegments({ filePath, workingRef, setWorking, setProgress, videoStrea
     setCurrentSegIndex,
 
     labelSelectedSegments,
+    addSimpleTagsToSelectedSegments,
+    toggleSimpleTagOnSegment,
+    addSimpleTagsToSegment,
+    addSimpleTagToSelectedSegments,
+    removeSimpleTagFromAllSegments,
     deselectAllSegments,
     selectAllSegments,
     selectOnlyCurrentSegment,

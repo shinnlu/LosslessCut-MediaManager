@@ -548,6 +548,25 @@ export async function labelSegmentDialog({ currentName, maxLength }: { currentNa
   return value;
 }
 
+// Asks for simple tags (e.g. "goal, funny") to add to segments. `existingTags` are shown as a hint
+export async function addSimpleTagsDialog({ existingTags }: { existingTags: string[] }) {
+  let footer: HTMLElement | undefined;
+  if (existingTags.length > 0) {
+    // textContent, because tags are user input and must not be treated as HTML
+    footer = document.createElement('div');
+    footer.style.color = 'var(--gray-11)';
+    footer.textContent = `${i18n.t('Existing tags')}: ${existingTags.slice(0, 50).map((tag) => `#${tag}`).join(' ')}`;
+  }
+  const { value } = await getSwal().Swal.fire<string>({
+    showCancelButton: true,
+    title: i18n.t('Add tags to selected segments'),
+    input: 'text',
+    inputPlaceholder: i18n.t('Separate tags with spaces or commas'),
+    ...(footer != null && { footer }),
+  });
+  return value;
+}
+
 export async function selectSegmentsByLabelDialog(currentName?: string | undefined) {
   const { value } = await getSwal().Swal.fire({
     showCancelButton: true,

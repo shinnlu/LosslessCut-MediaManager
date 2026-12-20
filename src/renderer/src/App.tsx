@@ -6,6 +6,7 @@ import { AnimatePresence, MotionConfig } from 'motion/react';
 import i18n from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { produce } from 'immer';
+import pMap from 'p-map';
 import screenfull from 'screenfull';
 import type { IpcRendererEvent } from 'electron';
 import { IoMdMenu } from 'react-icons/io';
@@ -64,6 +65,7 @@ import {
   RefuseOverwriteError, extractSubtitleTrackToSegments,
   mapRecommendedDefaultFormat,
   getFfCommandLine,
+  runFfmpegWithProgress, getDuration,
 } from './ffmpeg';
 import { shouldCopyStreamByDefault, getAudioStreams, getRealVideoStreams, isAudioDefinitelyNotSupported, willPlayerProperlyHandleVideo, doesPlayerSupportHevcPlayback, getSubtitleStreams, enableVideoTrack, enableAudioTrack, canHtml5PlayerPlayStreams, isMatroska } from './util/streams';
 import { needsHvc1Tag } from './util/metadata';
@@ -132,18 +134,26 @@ import GenericDialog, { useDialog } from './components/GenericDialog';
 import useHtml5ify from './hooks/useHtml5ify';
 import WhatsNew from './components/WhatsNew';
 import mainApi from './mainApi.js';
+import MediaManager from './mediaManager/MediaManager';
+import SegmentTagsPanel from './components/SegmentTagsPanel';
+import { findIncompatibleSources, getChapterName, getCutSegmentArgs, getMergeChapters } from './mediaManager/mergeSegments';
+import type { MergeItem } from './mediaManager/mergeSegments';
+import type { LibrarySegment, SearchResult } from '../../main/mediaLibrary';
 import type { AppEvent } from '../../main/index.js';
 import { appName } from '../../main/common.js';
 import { parse as parsePath, join as pathJoin, basename, dirname, relative } from './util/path';
 
 const { ipcRenderer, webUtils } = window.require('electron');
-const { lstat } = window.require('node:fs/promises');
+const { lstat, mkdtemp, rm } = window.require('node:fs/promises');
 const remote = window.require('@electron/remote');
 const { hasDisabledNetworking, pathToFileURL, lossyMode, isLinux } = remote.require('./index.js');
 
 
 // Folders with these names are not scanned by "Scan folder for unsupported files" (e.g. a folder where the user keeps unsupported files)
 const scanExcludedDirNames: ReadonlySet<string> = new Set(['不支援']);
+
+// Keyboard actions that are run while the media manager is shown (the others are for the open file, which is hidden then)
+const mediaManagerKeyboardActions: ReadonlySet<KeyboardAction> = new Set(['toggleMediaManager', 'toggleSettings', 'toggleKeyboardShortcuts', 'toggleDarkMode', 'openFilesDialog', 'openDirDialog', 'quit', 'toggleLastCommands']);
 
 const hevcPlaybackSupportedPromise = doesPlayerSupportHevcPlayback();
 // eslint-disable-next-line unicorn/prefer-top-level-await
@@ -205,6 +215,13 @@ function App() {
   const [batchFiles, setBatchFiles] = useState<BatchFile[]>([]);
   // Files with problems (e.g. corrupt) found by "Scan folder for unsupported files", shown in a separate tab of the batch list
   const [problemFiles, setProblemFiles] = useState<ProblemFile[]>([]);
+
+  // "Media manager": browse folders, and find segments by their tags in all files (using the media library database)
+  const [mediaManagerVisible, setMediaManagerVisible] = useState(false);
+  // The media library record of the open file. Its segments are then also saved to the library
+  const [mediaLibraryMedia, setMediaLibraryMedia] = useState<{ mediaId: number, filePath: string, fromMediaManager: boolean }>();
+  // When a segment is opened from the media manager's search results, jump to it once the file has been loaded
+  const pendingSegmentJumpRef = useRef<{ filePath: string, segmentIndex: number }>(undefined);
   const [fileListTab, setFileListTab] = useState<FileListTab>('batch');
   const [selectedBatchFiles, setSelectedBatchFiles] = useState<string[]>([]);
 
@@ -374,10 +391,10 @@ function App() {
   }, [isFileOpened]);
 
   const {
-    cutSegments, cutSegmentsHistory, createSegmentsFromKeyframes, shuffleSegments, detectBlackScenes, detectSilentScenes, detectSceneChanges, removeSegment, invertAllSegments, fillSegmentsGaps, combineOverlappingSegments, combineSelectedSegments, modifySelectedSegmentTimes, alignSegmentTimesToKeyframes, updateSegOrder, updateSegOrders, reorderSegsByStartTime, addSegment, setCutStart, setCutEnd, labelSegment, splitCurrentSegment, focusSegmentAtCursor, selectSegmentsAtCursor, createNumSegments, createFixedDurationSegments, createFixedByteSizedSegments, createRandomSegments, getSegEstimatedSize, haveInvalidSegs, currentSegIndexSafe, currentCutSeg, inverseCutSegments, clearSegments, clearSegColorCounter, loadCutSegments, setCutTime, setCurrentSegIndex, labelSelectedSegments, deselectAllSegments, selectAllSegments, selectOnlyCurrentSegment, toggleCurrentSegmentSelected, invertSelectedSegments, removeSelectedSegments, unfinishedSegments, removeUnfinishedSegments, selectSegmentsByLabel, selectSegmentsByExpr, selectAllMarkers, mutateSegmentsByExpr, toggleSegmentSelected, selectOnlySegment, selectedSegments, segmentsOrInverse, segmentsToExport, duplicateCurrentSegment, duplicateSegment, updateSegAtIndex, findSegmentsAtCursor, maybeCreateFullLengthSegment, currentCutSegOrWholeTimeline, segColorCounter,
+    cutSegments, cutSegmentsHistory, createSegmentsFromKeyframes, shuffleSegments, detectBlackScenes, detectSilentScenes, detectSceneChanges, removeSegment, invertAllSegments, fillSegmentsGaps, combineOverlappingSegments, combineSelectedSegments, modifySelectedSegmentTimes, alignSegmentTimesToKeyframes, updateSegOrder, updateSegOrders, reorderSegsByStartTime, addSegment, setCutStart, setCutEnd, labelSegment, splitCurrentSegment, focusSegmentAtCursor, selectSegmentsAtCursor, createNumSegments, createFixedDurationSegments, createFixedByteSizedSegments, createRandomSegments, getSegEstimatedSize, haveInvalidSegs, currentSegIndexSafe, currentCutSeg, inverseCutSegments, clearSegments, clearSegColorCounter, loadCutSegments, setCutTime, setCurrentSegIndex, labelSelectedSegments, deselectAllSegments, selectAllSegments, selectOnlyCurrentSegment, toggleCurrentSegmentSelected, invertSelectedSegments, removeSelectedSegments, unfinishedSegments, removeUnfinishedSegments, selectSegmentsByLabel, selectSegmentsByExpr, selectAllMarkers, mutateSegmentsByExpr, addSimpleTagsToSelectedSegments, toggleSimpleTagOnSegment, addSimpleTagsToSegment, addSimpleTagToSelectedSegments, removeSimpleTagFromAllSegments, toggleSegmentSelected, selectOnlySegment, selectedSegments, segmentsOrInverse, segmentsToExport, duplicateCurrentSegment, duplicateSegment, updateSegAtIndex, findSegmentsAtCursor, maybeCreateFullLengthSegment, currentCutSegOrWholeTimeline, segColorCounter,
   } = useSegments({ filePath, workingRef, setWorking, setProgress, videoStream: activeVideoStream, fileDuration, getRelevantTime, maxLabelLength, checkFileOpened, invertCutSegments, segmentsToChaptersOnly, timecodePlaceholder, parseTimecode, appendFfmpegCommandLog, fileDurationNonZero, mainFileMeta: mainFileMeta?.ffprobeMeta, seekAbs, activeVideoStreamIndex, activeAudioStreamIndexes, handleError, showGenericDialog, simpleMode, ffmpegHwaccel });
 
-  const { getEdlFilePath, projectFileSavePath, getProjectFileSavePath } = useSegmentsAutoSave({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, customOutDir, cutSegments });
+  const { getEdlFilePath, projectFileSavePath, getProjectFileSavePath } = useSegmentsAutoSave({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, customOutDir, cutSegments, mediaLibraryMedia });
 
   const { nonCopiedExtraStreams, exportExtraStreams, mainCopiedThumbnailStreams, numStreamsToCopy, toggleStripVideo, toggleStripAudio, toggleStripSubtitle, toggleStripThumbnail, toggleStripAll, copyStreamIdsByFile, setCopyStreamIdsByFile, copyFileStreams, mainCopiedStreams, setCopyStreamIdsForPath, toggleCopyStreamId, isCopyingStreamId, toggleCopyStreamIds, changeEnabledStreamsFilter, applyEnabledStreamsFilter, enabledStreamsFilter, toggleCopyAllStreamsForPath } = useStreamsMeta({ mainStreams, externalFilesMeta, filePath, autoExportExtraStreams, showGenericDialog });
 
@@ -894,13 +911,18 @@ function App() {
   }, [confirmDialog, filePath, removeUnfinishedSegments, unfinishedSegments.length]);
 
   const closeFileWithConfirm = useCallback(async () => {
-    if (!isFileOpened || workingRef.current) return;
+    if (!isFileOpened || workingRef.current) return false;
 
-    if (askBeforeClose && !(await confirmDialog({ focusConfirm: true, description: i18n.t('Are you sure you want to close the current file?') }))) return;
+    if (askBeforeClose && !(await confirmDialog({ focusConfirm: true, description: i18n.t('Are you sure you want to close the current file?') }))) return false;
 
     resetState();
     clearSegments();
-  }, [isFileOpened, workingRef, askBeforeClose, confirmDialog, resetState, clearSegments]);
+
+    // Files opened from the media manager return to it when closed
+    if (mediaLibraryMedia?.fromMediaManager && mediaLibraryMedia.filePath === filePath) setMediaManagerVisible(true);
+    setMediaLibraryMedia(undefined);
+    return true;
+  }, [isFileOpened, workingRef, askBeforeClose, confirmDialog, resetState, clearSegments, mediaLibraryMedia, filePath]);
 
   const closeBatch = useCallback(async () => {
     if (askBeforeClose && !(await confirmDialog({ focusConfirm: true, description: i18n.t('Are you sure you want to close the loaded batch of files?') }))) return;
@@ -1148,6 +1170,108 @@ function App() {
       setProgress(undefined);
     }
   }, [workingRef, ensureWritableOutDir, customOutDir, setWorking, segmentsToChapters, concatFiles, ffmpegExperimental, preserveMovData, movFastStart, preserveMetadataOnMerge, closeBatch, enableOverwriteOutput, hideAllNotifications, t, showOsNotification, openConcatFinishedDialog, handleConcatFailed]);
+
+  // Merges segments (possibly from different files) found in the media manager into one file, without re-encoding
+  const mergeLibrarySegments = useCallback(async (results: SearchResult[]) => {
+    if (workingRef.current) return;
+
+    const items: MergeItem[] = results.flatMap((result) => (
+      result.mediaPath != null && !result.missing && result.end != null && result.end > result.start
+        ? [{ mediaPath: result.mediaPath, start: result.start, end: result.end, name: result.name, tags: result.tags }]
+        : []
+    ));
+    const firstItem = items[0];
+    if (firstItem == null) {
+      errorToast(i18n.t('No segments to merge. Segments without an end time and segments of missing files are left out.'));
+      return;
+    }
+
+    const { ext } = parsePath(firstItem.mediaPath);
+    const { canceled, filePath: outPath } = await remote.dialog.showSaveDialog({
+      title: i18n.t('Merge segments'),
+      defaultPath: pathJoin(dirname(firstItem.mediaPath), `${i18n.t('Highlights')}${ext}`),
+    });
+    if (canceled || !outPath) return;
+    if (items.some((item) => item.mediaPath === outPath)) {
+      errorToast(i18n.t('The output file cannot be one of the source files'));
+      return;
+    }
+
+    let tmpDir: string | undefined;
+    try {
+      await withErrorHandling(async () => {
+        setWorking({ text: i18n.t('Checking files') });
+        const sourcePaths = [...new Set(items.map((item) => item.mediaPath))];
+        const sources = await pMap(sourcePaths, async (path) => ({ path, streams: (await readFileFfprobeMeta(path)).streams }), { concurrency: 2 });
+        const incompatible = findIncompatibleSources(sources);
+        if (incompatible.length > 0) {
+          setWorking(undefined);
+          const { response } = await remote.dialog.showMessageBox({
+            type: 'warning',
+            message: i18n.t('The files have different formats'),
+            detail: [
+              i18n.t('Files with different video or audio formats usually cannot be merged without re-encoding, and the result may not play correctly. Merge anyway?'),
+              '',
+              ...incompatible.flatMap(({ path, differences }) => [
+                basename(path),
+                ...differences.map(({ kind, expected, actual }) => `  ${kind}: ${actual} (${i18n.t('first file')}: ${expected})`),
+              ]),
+            ].join('\n'),
+            buttons: [i18n.t('Merge anyway'), i18n.t('Cancel')],
+            defaultId: 1,
+            cancelId: 1,
+          });
+          const confirmed = response === 0;
+          if (!confirmed) return;
+        }
+
+        tmpDir = await mkdtemp(pathJoin(remote.app.getPath('temp'), 'llc-merge-'));
+        const segmentPaths: string[] = [];
+        for (const [i, item] of items.entries()) {
+          setWorking({ text: i18n.t('Cutting segment {{current}} of {{total}}', { current: i + 1, total: items.length }) });
+          const segmentPath = pathJoin(tmpDir, `${String(i).padStart(4, '0')}${ext}`);
+          const ffmpegArgs = getCutSegmentArgs({ item, outPath: segmentPath });
+          appendFfmpegCommandLog(ffmpegArgs);
+          // eslint-disable-next-line no-await-in-loop
+          await runFfmpegWithProgress({ ffmpegArgs, duration: item.end - item.start, onProgress: setProgress });
+          segmentPaths.push(segmentPath);
+        }
+
+        setWorking({ text: i18n.t('Merging') });
+        const durations = await pMap(segmentPaths, async (path) => (await getDuration(path)) ?? 0, { concurrency: 1 });
+        const chapters = getMergeChapters(items.map((item, i) => ({ name: getChapterName(item, parsePath(item.mediaPath).name), duration: durations[i]! })));
+        const firstSegmentPath = segmentPaths[0]!;
+        const firstSegmentMeta = await readFileFfprobeMeta(firstSegmentPath);
+        const outFormat = await getDefaultOutFormat({ filePath: firstSegmentPath, fileMeta: firstSegmentMeta });
+
+        await concatFiles({
+          paths: segmentPaths,
+          // Used for the chapters file
+          outDir: tmpDir,
+          outPath,
+          metadataFromPath: firstSegmentPath,
+          includeAllStreams: true,
+          streams: firstSegmentMeta.streams,
+          outFormat,
+          ffmpegExperimental,
+          onProgress: setProgress,
+          preserveMovData,
+          movFastStart,
+          chapters,
+          preserveMetadataOnMerge: false,
+        });
+
+        if (!hideAllNotifications) {
+          showOsNotification(i18n.t('Merge finished'));
+          openConcatFinishedDialog({ filePath: outPath, notices: [], warnings: [] });
+        }
+      }, i18n.t('Failed to merge segments'));
+    } finally {
+      setWorking(undefined);
+      setProgress(undefined);
+      if (tmpDir != null) await rm(tmpDir, { recursive: true, force: true }).catch((err: unknown) => console.warn('Failed to delete temporary files', err));
+    }
+  }, [workingRef, withErrorHandling, setWorking, appendFfmpegCommandLog, concatFiles, ffmpegExperimental, preserveMovData, movFastStart, hideAllNotifications, showOsNotification, openConcatFinishedDialog]);
 
   const cleanupFiles = useCallback(async (cleanupChoices2: CleanupChoicesType) => {
     // Store paths before we reset state
@@ -1545,7 +1669,12 @@ function App() {
     }
   }, [fileDuration, filePath, loadCutSegments, setWorking]);
 
-  const loadMedia = useCallback(async ({ filePath: fp, projectPath }: { filePath: string, projectPath?: string | undefined }) => {
+  const loadMedia = useCallback(async ({ filePath: fp, projectPath, librarySegments }: {
+    filePath: string,
+    projectPath?: string | undefined,
+    // Segments from the media library ("Media manager"), used instead of the project file
+    librarySegments?: LibrarySegment[] | undefined,
+  }): Promise<boolean> => {
     async function tryOpenProjectPath(path: string) {
       if (!(await mainApi.pathExists(path))) return false;
       await loadEdlFile({ path, type: 'llc' });
@@ -1593,13 +1722,13 @@ function App() {
         else if (['EACCES', 'EPERM'].includes(pathReadAccessErrorCode)) errorMessage = i18n.t('You do not have permission to access this file');
         else errorMessage = i18n.t('Could not open media due to error {{errorCode}}', { errorCode: pathReadAccessErrorCode });
         errorToast(errorMessage);
-        return;
+        return false;
       }
 
       // Not sure why this one is needed, but I think sometimes fs.access doesn't fail but it fails when actually trying to read
       if (!(await havePermissionToReadFile(fp))) {
         errorToast(i18n.t('You do not have permission to access this file'));
-        return;
+        return false;
       }
 
       const ffprobeMeta = await readFileFfprobeMeta(fp);
@@ -1651,9 +1780,10 @@ function App() {
         await html5ifyAndLoadWithPreferences(cod, fp, 'fastest', firstVideoStream != null, firstAudioStream != null);
       }
 
-      // eslint-disable-next-line unicorn/prefer-ternary
       if (projectPath) {
         await loadEdlFile({ path: projectPath, type: 'llc' });
+      } else if (librarySegments != null && librarySegments.length > 0) {
+        loadCutSegments({ segments: librarySegments, append: false });
       } else {
         await tryFindAndLoadProjectFile({ chapters: ffprobeMeta.chapters, cod });
       }
@@ -1695,8 +1825,9 @@ function App() {
       // If not, onVideoError might be triggered before setWorking() has been cleared.
       // https://github.com/mifi/lossless-cut/issues/515
       setFilePath(fp);
+      return true;
     } catch (err) {
-      if (err instanceof DirectoryAccessDeclinedError) return;
+      if (err instanceof DirectoryAccessDeclinedError) return false;
       resetState();
       throw err;
     }
@@ -1764,6 +1895,65 @@ function App() {
       setWorking(undefined);
     }
   }, [workingRef, filePath, setWorking, withErrorHandling, userOpenSingleFile]);
+
+  const openFromMediaManager = useCallback(async ({ path, segmentIndex }: { path: string, segmentIndex?: number | undefined }) => {
+    if (workingRef.current) return;
+
+    if (filePath === path) {
+      // Already open
+      setMediaManagerVisible(false);
+      if (segmentIndex != null) jumpSeg({ abs: segmentIndex, seek: true });
+      return;
+    }
+
+    if (/\.vob$/i.test(path) && mustDisallowVob()) return;
+
+    setWorking({ text: i18n.t('Loading file') });
+    try {
+      await withErrorHandling(async () => {
+        const { media } = await mainApi.mediaLibraryResolveMedia(path);
+        const librarySegments = await mainApi.mediaLibraryGetSegments(media.id);
+        // Set before loading, so that segments loaded from a project file (if the library has none) are saved to the library
+        setMediaLibraryMedia({ mediaId: media.id, filePath: path, fromMediaManager: true });
+        pendingSegmentJumpRef.current = segmentIndex != null ? { filePath: path, segmentIndex } : undefined;
+        const loaded = await loadMedia({ filePath: path, librarySegments });
+        // Stay in the media manager if the file could not be opened
+        if (loaded) setMediaManagerVisible(false);
+      }, i18n.t('Failed to open file'));
+    } finally {
+      setWorking(undefined);
+    }
+  }, [workingRef, filePath, setWorking, jumpSeg, withErrorHandling, loadMedia]);
+
+  // Files that are in the media library also have their segments saved to it when opened in other ways
+  useEffect(() => {
+    if (filePath == null || mediaLibraryMedia?.filePath === filePath) return undefined;
+    let canceled = false;
+    (async () => {
+      const media = await mainApi.mediaLibraryGetMediaByPath(filePath);
+      if (canceled || media == null) return;
+      setMediaLibraryMedia({ mediaId: media.id, filePath, fromMediaManager: false });
+    })().catch((err: unknown) => console.error('Failed to look up file in media library', err));
+    return () => { canceled = true; };
+  }, [filePath, mediaLibraryMedia?.filePath]);
+
+  // Jump to the segment that was opened from the media manager's search results
+  useEffect(() => {
+    const pending = pendingSegmentJumpRef.current;
+    if (pending == null || pending.filePath !== filePath || fileDuration == null || isInitialSegment(cutSegments)) return;
+    pendingSegmentJumpRef.current = undefined;
+    jumpSeg({ abs: pending.segmentIndex, seek: true });
+  }, [cutSegments, fileDuration, filePath, jumpSeg]);
+
+  const toggleMediaManager = useCallback(async () => {
+    if (mediaManagerVisible) {
+      setMediaManagerVisible(false);
+      return;
+    }
+    // Going to the media manager closes the current file first (with the usual confirmation)
+    if (isFileOpened && !(await closeFileWithConfirm())) return;
+    setMediaManagerVisible(true);
+  }, [closeFileWithConfirm, isFileOpened, mediaManagerVisible]);
 
   const batchFileJump = useCallback((direction: number, alsoOpen: boolean) => {
     if (batchFiles.length === 0) return;
@@ -2485,6 +2675,8 @@ function App() {
       detectSceneChanges,
       readAllKeyframes,
       scanFolderForUnsupportedFiles,
+      toggleMediaManager,
+      addSimpleTagToSelectedSegments: addSimpleTagsToSelectedSegments,
       createSegmentsFromKeyframes,
       toggleWaveformMode,
       toggleShowThumbnails,
@@ -2504,9 +2696,14 @@ function App() {
     };
 
     return ret;
-  }, [togglePlaySelectedSegments, toggleLoopSelectedSegments, pause, timelineToggleComfortZoom, captureSnapshot, captureSnapshotAsCoverArt, captureSnapshotToClipboard, setCutStart, setCutEnd, cleanupFilesDialog, splitCurrentSegment, focusSegmentAtCursor, selectSegmentsAtCursor, increaseRotation, jumpCutStart, jumpCutEnd, jumpTimelineStart, jumpTimelineEnd, batchOpenSelectedFile, closeBatch, addSegment, duplicateCurrentSegment, toggleLastCommands, extractCurrentSegmentFramesAsImages, extractSelectedSegmentsFramesAsImages, reorderSegsByStartTime, invertAllSegments, fillSegmentsGaps, combineOverlappingSegments, combineSelectedSegments, createFixedDurationSegments, createNumSegments, createFixedByteSizedSegments, createRandomSegments, alignSegmentTimesToKeyframes, shuffleSegments, clearSegments, toggleSegmentsList, toggleStreamsSelector, extractAllStreams, convertFormatBatch, concatBatch, toggleCaptureFormat, toggleStripAudio, toggleStripVideo, toggleStripSubtitle, toggleStripThumbnail, toggleStripAll, toggleDarkMode, askStartTimeOffset, deselectAllSegments, selectAllSegments, selectOnlyCurrentSegment, editCurrentSegmentTags, toggleCurrentSegmentSelected, invertSelectedSegments, removeSelectedSegments, tryFixInvalidDuration, tryDecimate, shiftAllSegmentTimes, toggleMuted, copySegmentsToClipboard, handleShowStreamsSelectorClick, openFilesDialog, openDirDialog, toggleSettings, detectBlackScenes, detectSilentScenes, detectSceneChanges, readAllKeyframes, scanFolderForUnsupportedFiles, createSegmentsFromKeyframes, toggleWaveformMode, toggleShowThumbnails, toggleShowKeyframes, showIncludeExternalStreamsDialog, toggleFullscreenVideo, selectAllMarkers, removeUnfinishedSegments, selectSegmentsByLabel, selectSegmentsByExpr, labelSelectedSegments, mutateSegmentsByExpr, toggleKeyboardShortcuts, generateOverviewWaveform, checkFileOpened, cutSegments, seekRel, keyboardSeekAccFactor, togglePlay, play, userChangePlaybackRate, goToTimecode, keyboardNormalSeekSpeed, keyboardSeekSpeed2, keyboardSeekSpeed3, seekRelPercent, seekClosestKeyframe, shortStepOrJumpSelectedSegment, jumpSeg, zoomRel, batchFileJump, removeSegment, currentSegIndexSafe, cutSegmentsHistory, labelSegment, onExportPress, userHtml5ifyCurrentFile, toggleKeyframeCut, applyEnabledStreamsFilter, setPlaybackVolume, commandedTimeRef, closeFileWithConfirm, openSendReportDialogWithState]);
+  }, [togglePlaySelectedSegments, toggleLoopSelectedSegments, pause, timelineToggleComfortZoom, captureSnapshot, captureSnapshotAsCoverArt, captureSnapshotToClipboard, setCutStart, setCutEnd, cleanupFilesDialog, splitCurrentSegment, focusSegmentAtCursor, selectSegmentsAtCursor, increaseRotation, jumpCutStart, jumpCutEnd, jumpTimelineStart, jumpTimelineEnd, batchOpenSelectedFile, closeBatch, addSegment, duplicateCurrentSegment, toggleLastCommands, extractCurrentSegmentFramesAsImages, extractSelectedSegmentsFramesAsImages, reorderSegsByStartTime, invertAllSegments, fillSegmentsGaps, combineOverlappingSegments, combineSelectedSegments, createFixedDurationSegments, createNumSegments, createFixedByteSizedSegments, createRandomSegments, alignSegmentTimesToKeyframes, shuffleSegments, clearSegments, toggleSegmentsList, toggleStreamsSelector, extractAllStreams, convertFormatBatch, concatBatch, toggleCaptureFormat, toggleStripAudio, toggleStripVideo, toggleStripSubtitle, toggleStripThumbnail, toggleStripAll, toggleDarkMode, askStartTimeOffset, deselectAllSegments, selectAllSegments, selectOnlyCurrentSegment, editCurrentSegmentTags, toggleCurrentSegmentSelected, invertSelectedSegments, removeSelectedSegments, tryFixInvalidDuration, tryDecimate, shiftAllSegmentTimes, toggleMuted, copySegmentsToClipboard, handleShowStreamsSelectorClick, openFilesDialog, openDirDialog, toggleSettings, detectBlackScenes, detectSilentScenes, detectSceneChanges, readAllKeyframes, scanFolderForUnsupportedFiles, toggleMediaManager, addSimpleTagsToSelectedSegments, createSegmentsFromKeyframes, toggleWaveformMode, toggleShowThumbnails, toggleShowKeyframes, showIncludeExternalStreamsDialog, toggleFullscreenVideo, selectAllMarkers, removeUnfinishedSegments, selectSegmentsByLabel, selectSegmentsByExpr, labelSelectedSegments, mutateSegmentsByExpr, toggleKeyboardShortcuts, generateOverviewWaveform, checkFileOpened, cutSegments, seekRel, keyboardSeekAccFactor, togglePlay, play, userChangePlaybackRate, goToTimecode, keyboardNormalSeekSpeed, keyboardSeekSpeed2, keyboardSeekSpeed3, seekRelPercent, seekClosestKeyframe, shortStepOrJumpSelectedSegment, jumpSeg, zoomRel, batchFileJump, removeSegment, currentSegIndexSafe, cutSegmentsHistory, labelSegment, onExportPress, userHtml5ifyCurrentFile, toggleKeyframeCut, applyEnabledStreamsFilter, setPlaybackVolume, commandedTimeRef, closeFileWithConfirm, openSendReportDialogWithState]);
 
   const getKeyboardAction = useCallback((action: MainKeyboardAction) => mainActions[action], [mainActions]);
+  // While the media manager is shown, only actions that make sense there are run by keyboard shortcuts
+  const getKeyboardActionForKeys = useCallback((action: MainKeyboardAction) => {
+    if (mediaManagerVisible && !mediaManagerKeyboardActions.has(action)) return undefined;
+    return mainActions[action];
+  }, [mainActions, mediaManagerVisible]);
 
   const keyUpActions = useMemo(() => {
     function seekReset() {
@@ -2522,7 +2719,7 @@ function App() {
     };
   }, []);
 
-  const { keyboardLayoutMap, updateKeyboardLayout } = useKeyboard({ keyBindings, keyUpActions, getKeyboardAction, closeExportConfirm, exportConfirmOpen });
+  const { keyboardLayoutMap, updateKeyboardLayout } = useKeyboard({ keyBindings, keyUpActions, getKeyboardAction: getKeyboardActionForKeys, closeExportConfirm, exportConfirmOpen });
 
   useEffect(() => {
     // eslint-disable-next-line unicorn/prefer-add-event-listener
@@ -2843,6 +3040,7 @@ function App() {
                   setStreamsSelectorShown={setStreamsSelectorShown}
                   selectedSegments={segmentsOrInverse.selected}
                   toggleDarkMode={toggleDarkMode}
+                  onBackToMediaManager={toggleMediaManager}
                 />
 
                 <div style={{ flexGrow: 1, display: 'flex', overflowY: 'hidden' }}>
@@ -2981,6 +3179,7 @@ function App() {
                         onSelectAllMarkers={selectAllMarkers}
                         onMutateSegmentsByExpr={mutateSegmentsByExpr}
                         onLabelSelectedSegments={labelSelectedSegments}
+                        onAddTagsToSelectedSegments={addSimpleTagsToSelectedSegments}
                         updateSegAtIndex={updateSegAtIndex}
                         editingSegmentTags={editingSegmentTags}
                         editingSegmentTagsSegmentIndex={editingSegmentTagsSegmentIndex}
@@ -2988,6 +3187,19 @@ function App() {
                         setEditingSegmentTagsSegmentIndex={setEditingSegmentTagsSegmentIndex}
                         onEditSegmentTags={onEditSegmentTags}
                         getSegEstimatedSize={getSegEstimatedSize}
+                      />
+                    )}
+                  </AnimatePresence>
+
+                  <AnimatePresence>
+                    {showRightBar && isFileOpened && filePath != null && !invertCutSegments && (
+                      <SegmentTagsPanel
+                        cutSegments={cutSegments}
+                        currentSegIndex={currentSegIndexSafe}
+                        onToggleTag={toggleSimpleTagOnSegment}
+                        onAddTags={addSimpleTagsToSegment}
+                        onAddTagToSelected={addSimpleTagToSelectedSegments}
+                        onRemoveTagFromAll={removeSimpleTagFromAllSegments}
                       />
                     )}
                   </AnimatePresence>
@@ -3087,6 +3299,14 @@ function App() {
                 </div>
 
                 {tunerVisible != null && <ValueTuners type={tunerVisible} onFinished={() => setTunerVisible(undefined)} />}
+
+                {mediaManagerVisible && (
+                  <MediaManager
+                    onOpenMedia={openFromMediaManager}
+                    onClose={() => setMediaManagerVisible(false)}
+                    onMergeSegments={mergeLibrarySegments}
+                  />
+                )}
 
                 {/* Dialogs */}
 

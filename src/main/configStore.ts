@@ -174,6 +174,7 @@ const defaults: Config = {
   keyframesEnabled: true,
   reducedMotion: 'user',
   ffmpegHwaccel: 'none',
+  mediaManagerLastDir: undefined,
 };
 
 const configFileName = 'config.json'; // note: this is also hard-coded inside electron-store
@@ -235,6 +236,8 @@ async function tryCreateStore({ customStoragePath }: { customStoragePath: string
 
 let customStoragePath: string | undefined;
 
+// The folder of the config file (custom, or the default used by electron-store)
+export const getConfigDir = () => customStoragePath ?? app.getPath('userData');
 export const getConfigPath = () => customStoragePath ?? join(app.getPath('userData'), configFileName); // custom path, or default used by electron-store
 
 async function tryBackupConfigFile(oldConfigVersion: number, appVersion: string) {

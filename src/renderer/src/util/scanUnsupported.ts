@@ -85,7 +85,7 @@ const mediaExtensions = new Set([
   'mp3', 'm4a', 'aac', 'flac', 'wav', 'aif', 'aiff', 'ogg', 'oga', 'opus', 'wma', 'ac3', 'eac3', 'dts', 'mka', 'ape', 'amr', 'alac', 'wv',
 ]);
 
-function isMediaFile(path: string) {
+export function isMediaFile(path: string) {
   return mediaExtensions.has(extname(path).slice(1).toLowerCase());
 }
 
