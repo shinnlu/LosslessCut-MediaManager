@@ -13,7 +13,7 @@ Here's everything it can do, and what people use it for. Which functions are ava
 - Type in cut point times
 - Timeline with zoom and frame/keyframe jumping, for cutting around keyframes
 - Video thumbnails and audio waveform on the timeline
-- Play or loop the current segment, or all selected segments in order (while doing so, the previous/next frame keys jump to the previous/next selected segment)
+- Play or loop the current segment, or all selected segments in order (while doing so, the previous/next frame keys jump to the previous/next selected segment, pausing and playing again with Space or K continues in the same mode, and after the last selected segment, playback continues normally)
 - [Smart cut](https://github.com/mifi/lossless-cut/issues/126) (experimental), to allow cutting between keyframes. It doesn't work for all files.
 - Choose between keyframe cut and normal cut, and fine-tune other export options
 - Extremely fast removal of all non-keyframes, "Decimate video" (for example for a timelapse)

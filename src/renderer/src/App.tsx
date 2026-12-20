@@ -800,7 +800,16 @@ function App() {
   }, [cutSegments, seekAbs, setCurrentSegIndex]);
 
   const togglePlay = useCallback(({ resetPlaybackRate, requestPlaybackMode }: { resetPlaybackRate?: boolean, requestPlaybackMode?: PlaybackMode } | undefined = {}) => {
-    setPlaybackMode(requestPlaybackMode);
+    const selectedSegmentsWithoutMarkers = filterNonMarkers(selectedSegments);
+    const selectedSegmentAtCursor = selectedSegmentsWithoutMarkers.find((selectedSegment) => selectedSegment.segId === segmentAtCursorRef.current?.segId);
+    const isSomeSegmentAtCursor = selectedSegmentAtCursor != null && commandedTimeRef.current != null && selectedSegmentAtCursor.end != null && selectedSegmentAtCursor.end - commandedTimeRef.current > 0.1;
+
+    // A plain play/pause (e.g. Space) keeps playing the selected segments: pausing remembers the mode,
+    // and playing continues in it, unless the cursor has been moved out of the selected segments
+    const currentPlaybackMode = playbackModeRef.current;
+    const isPlayingSelectedSegmentsMode = currentPlaybackMode === 'play-selected-segments' || currentPlaybackMode === 'loop-selected-segments';
+    const keepSelectedSegmentsMode = requestPlaybackMode == null && isPlayingSelectedSegmentsMode && (playingRef.current || isSomeSegmentAtCursor);
+    setPlaybackMode(keepSelectedSegmentsMode ? currentPlaybackMode : requestPlaybackMode);
 
     if (playingRef.current) {
       pause();
@@ -809,9 +818,6 @@ function App() {
 
     // If we are using a special playback mode, we might need to do more:
     if (playbackModeRef.current != null) {
-      const selectedSegmentsWithoutMarkers = filterNonMarkers(selectedSegments);
-      const selectedSegmentAtCursor = selectedSegmentsWithoutMarkers.find((selectedSegment) => selectedSegment.segId === segmentAtCursorRef.current?.segId);
-      const isSomeSegmentAtCursor = selectedSegmentAtCursor != null && commandedTimeRef.current != null && selectedSegmentAtCursor.end != null && selectedSegmentAtCursor.end - commandedTimeRef.current > 0.1;
       if (isSomeSegmentAtCursor) {
         // if a segment is already at cursor, just remember it as the playing segment
         playingSegIdRef.current = selectedSegmentAtCursor.segId;
@@ -854,7 +860,8 @@ function App() {
           if (newSelectedSegmentIndex > selectedSegmentsWithoutMarkers.length - 1) {
             // have reached end of last segment
             if (playbackModeRef.current === 'loop-selected-segments') newSelectedSegmentIndex = 0; // start over
-            else if (playbackModeRef.current === 'play-selected-segments') exit();
+            // leave the playback mode, but keep playing from here
+            else if (playbackModeRef.current === 'play-selected-segments') setPlaybackMode(undefined);
           }
           const nextSelectedSegment = selectedSegmentsWithoutMarkers[newSelectedSegmentIndex];
           if (nextSelectedSegment != null) seekToPlayingSegment(nextSelectedSegment);
@@ -3295,7 +3302,7 @@ function App() {
                     keyframesEnabled={keyframesEnabled}
                     toggleShowKeyframes={toggleShowKeyframes}
                     detectedFps={detectedFps}
-                    toggleLoopSelectedSegments={toggleLoopSelectedSegments}
+                    togglePlaySelectedSegments={togglePlaySelectedSegments}
                     isFileOpened={isFileOpened}
                     darkMode={darkMode}
                     outputPlaybackRate={outputPlaybackRate}

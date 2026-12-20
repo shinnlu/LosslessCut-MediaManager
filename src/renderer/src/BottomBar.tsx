@@ -284,7 +284,7 @@ function BottomBar({
   seekAbs, currentSegIndexSafe, cutSegments, currentCutSeg, setCutStart, setCutEnd,
   setCurrentSegIndex,
   jumpTimelineStart, jumpTimelineEnd, jumpCutEnd, jumpCutStart, startTimeOffset, setCutTime,
-  playing, shortStep, togglePlay, toggleLoopSelectedSegments, hasAudio,
+  playing, shortStep, togglePlay, togglePlaySelectedSegments, hasAudio,
   keyframesEnabled, toggleShowKeyframes, seekClosestKeyframe, detectedFps, isFileOpened, selectedSegments,
   darkMode,
   toggleShowThumbnails, toggleWaveformMode, waveformMode, showThumbnails,
@@ -320,7 +320,8 @@ function BottomBar({
   playing: boolean,
   shortStep: (a: number) => void,
   togglePlay: () => void,
-  toggleLoopSelectedSegments: () => void,
+  // Plays the selected segments once (not in a loop), then keeps playing normally
+  togglePlaySelectedSegments: () => void,
   hasAudio: boolean,
   keyframesEnabled: boolean,
   toggleShowKeyframes: () => void,
@@ -646,7 +647,7 @@ function BottomBar({
         )}
 
         {isFileOpened && (
-          <div role="button" onClick={toggleLoopSelectedSegments} title={actionTitle(t('Play selected segments in order'), 'toggleLoopSelectedSegments')} style={loopSelectedSegmentsButtonStyle}>
+          <div role="button" onClick={togglePlaySelectedSegments} title={actionTitle(t('Play selected segments in order'), 'togglePlaySelectedSegments')} style={loopSelectedSegmentsButtonStyle}>
             <PlayPauseMode />
           </div>
         )}
