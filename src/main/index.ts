@@ -67,7 +67,9 @@ if (isWindows) {
   // in order to set the title on OS notifications on Windows, this needs to be set to app.name
   // https://github.com/mifi/lossless-cut/pull/2139
   // https://stackoverflow.com/a/65863174/6519037
-  app.setAppUserModelId(app.name);
+  // In dev, the process is node_modules/electron/dist/electron.exe, so use a separate ID: otherwise a taskbar pin made in dev
+  // (which launches electron.exe without the app path) gets shared with the built app, and opens the default Electron screen
+  app.setAppUserModelId(isDev ? `${app.name} (dev)` : app.name);
 }
 
 let filesToOpen: string[] = [];
