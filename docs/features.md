@@ -82,7 +82,7 @@ Lossless cuts can only start at a keyframe, so a cut starts at the keyframe befo
 
 ## Workflow
 
-- Open many files as a batch list, and go through them one at a time (there's no batch export, but see [Batch processing](batch.md))
+- Open many media files or `.llc` projects as a batch list, and go through them one at a time. Each project opens its referenced media and saved segments (there's no batch export, but see [Batch processing](batch.md))
 - Convert a whole batch of files to a supported format
 - Scan a folder (including subfolders) for files with codecs that can't be played back natively, and add them to the batch list to convert them. The scan is remembered in a record file in the folder, so an aborted scan can be continued later without scanning the completed folders again (records of subfolders that were scanned on their own can also be loaded). Folders named "不支援" are not scanned
 - Check files in the batch list and move them to another folder (files with the same name get a new name)

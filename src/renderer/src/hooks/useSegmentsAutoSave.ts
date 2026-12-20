@@ -38,66 +38,81 @@ export default ({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, custo
     return { cutSegments, projectFileSavePath, filePath, mediaId };
   }, [cutSegments, filePath, projectFileSavePath, mediaId]);
 
-  // NOTE: Could lose a save if user closes too fast, but not a big issue I think
   const [debouncedSaveOperation] = useDebounce(currentSaveOperation, isDev ? 2000 : 500);
 
   // eslint-disable-next-line @eslint-react/naming-convention-ref-name -- TODO fix (new rule in @mifi/lint-config)
   const lastSaveOperation = useRef<typeof debouncedSaveOperation>(undefined);
   const lastLibrarySaveRef = useRef<{ mediaId: number, segments: LibrarySegment[] }>(undefined);
 
+  const saveToLibrary = useCallback(async (saveOperation: typeof debouncedSaveOperation) => {
+    try {
+      if (saveOperation?.mediaId == null) return;
+      const { mediaId: saveMediaId } = saveOperation;
+
+      let segments: LibrarySegment[];
+      if (isInitialSegmentOnly(saveOperation.cutSegments)) {
+        // Only clear the library's segments when the user has removed all segments, not when the file was just opened
+        if (lastLibrarySaveRef.current?.mediaId !== saveMediaId) return;
+        segments = [];
+      } else {
+        segments = toLibrarySegments(saveOperation.cutSegments);
+      }
+
+      if (lastLibrarySaveRef.current?.mediaId === saveMediaId && isEqual(lastLibrarySaveRef.current.segments, segments)) return;
+
+      console.log('Saving segments to media library', saveMediaId, segments);
+      await mainApi.mediaLibraryReplaceSegments(saveMediaId, segments);
+      lastLibrarySaveRef.current = { mediaId: saveMediaId, segments };
+    } catch (err) {
+      errorToast(i18n.t('Unable to save segments to the media manager'));
+      console.error('Failed to save segments to media library', err);
+    }
+  }, []);
+
+  const saveProjectFile = useCallback(async (saveOperation: typeof debouncedSaveOperation) => {
+    try {
+      if (!autoSaveProjectFile
+        || saveOperation?.filePath == null
+        // Don't create llc file if no segments yet
+        // or if initial segment (and not deselected): https://github.com/mifi/lossless-cut/issues/2745#issuecomment-3979480707
+        || isInitialSegmentOnly(saveOperation.cutSegments)
+      ) {
+        return;
+      }
+
+      if (lastSaveOperation.current && lastSaveOperation.current.projectFileSavePath === saveOperation.projectFileSavePath && isEqual(mapSaveableSegments(lastSaveOperation.current.cutSegments), mapSaveableSegments(saveOperation.cutSegments))) {
+        console.log('Segments unchanged, skipping save');
+        return;
+      }
+
+      console.log('Saving project file', saveOperation.projectFileSavePath, saveOperation.cutSegments);
+      await saveLlcProject({ savePath: saveOperation.projectFileSavePath, mediaFilePath: saveOperation.filePath, cutSegments: saveOperation.cutSegments });
+      lastSaveOperation.current = saveOperation;
+    } catch (err) {
+      errorToast(i18n.t('Unable to save project file'));
+      console.error('Failed to save project file', err);
+    }
+  }, [autoSaveProjectFile]);
+
+  // Saves the project file, and the segments to the media library (if the file is in it)
+  const save = useCallback(async (saveOperation: typeof debouncedSaveOperation) => {
+    await Promise.all([saveToLibrary(saveOperation), saveProjectFile(saveOperation)]);
+  }, [saveProjectFile, saveToLibrary]);
+
   useEffect(() => {
-    async function saveToLibrary() {
-      try {
-        if (debouncedSaveOperation?.mediaId == null) return;
-        const { mediaId: saveMediaId } = debouncedSaveOperation;
+    save(debouncedSaveOperation);
+  }, [debouncedSaveOperation, save]);
 
-        let segments: LibrarySegment[];
-        if (isInitialSegmentOnly(debouncedSaveOperation.cutSegments)) {
-          // Only clear the library's segments when the user has removed all segments, not when the file was just opened
-          if (lastLibrarySaveRef.current?.mediaId !== saveMediaId) return;
-          segments = [];
-        } else {
-          segments = toLibrarySegments(debouncedSaveOperation.cutSegments);
-        }
-
-        if (lastLibrarySaveRef.current?.mediaId === saveMediaId && isEqual(lastLibrarySaveRef.current.segments, segments)) return;
-
-        console.log('Saving segments to media library', saveMediaId, segments);
-        await mainApi.mediaLibraryReplaceSegments(saveMediaId, segments);
-        lastLibrarySaveRef.current = { mediaId: saveMediaId, segments };
-      } catch (err) {
-        errorToast(i18n.t('Unable to save segments to the media manager'));
-        console.error('Failed to save segments to media library', err);
-      }
-    }
-    saveToLibrary();
-
-    async function save() {
-      try {
-        if (!autoSaveProjectFile
-          || debouncedSaveOperation?.filePath == null
-          // Don't create llc file if no segments yet
-          // or if initial segment (and not deselected): https://github.com/mifi/lossless-cut/issues/2745#issuecomment-3979480707
-          || isInitialSegmentOnly(debouncedSaveOperation.cutSegments)
-        ) {
-          return;
-        }
-
-        if (lastSaveOperation.current && lastSaveOperation.current.projectFileSavePath === debouncedSaveOperation.projectFileSavePath && isEqual(mapSaveableSegments(lastSaveOperation.current.cutSegments), mapSaveableSegments(debouncedSaveOperation.cutSegments))) {
-          console.log('Segments unchanged, skipping save');
-          return;
-        }
-
-        console.log('Saving project file', debouncedSaveOperation.projectFileSavePath, debouncedSaveOperation.cutSegments);
-        await saveLlcProject({ savePath: debouncedSaveOperation.projectFileSavePath, mediaFilePath: debouncedSaveOperation.filePath, cutSegments: debouncedSaveOperation.cutSegments });
-        lastSaveOperation.current = debouncedSaveOperation;
-      } catch (err) {
-        errorToast(i18n.t('Unable to save project file'));
-        console.error('Failed to save project file', err);
-      }
-    }
-    save();
-  }, [debouncedSaveOperation, autoSaveProjectFile]);
+  // When the file is closed or another file is opened (e.g. "next file" in the batch list), the project path changes
+  // (and the segments are reset in the same render). The debounced save of the previous file's latest segments would
+  // then be dropped, so save them right away instead (to the project file and the media library).
+  // eslint-disable-next-line @eslint-react/naming-convention-ref-name -- TODO fix (new rule in @mifi/lint-config)
+  const previousSaveOperation = useRef<typeof currentSaveOperation>(undefined);
+  useEffect(() => {
+    const previous = previousSaveOperation.current;
+    previousSaveOperation.current = currentSaveOperation;
+    if (previous != null && previous.projectFileSavePath !== currentSaveOperation?.projectFileSavePath) save(previous);
+  }, [currentSaveOperation, save]);
 
   return {
     getEdlFilePath,
