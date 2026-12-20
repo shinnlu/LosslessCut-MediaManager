@@ -10,13 +10,11 @@ import type { StateSegment } from '../types';
 import { errorToast } from '../swal';
 import i18n from '../i18n';
 import mainApi from '../mainApi';
-import { toLibrarySegments } from '../util/mediaLibrary';
-import type { LibrarySegment } from '../../../main/mediaLibrary';
+import { getLibrarySegmentsToSave, getOpenFileMediaId, isInitialSegmentOnly } from '../mediaManager/librarySave';
+import type { LibrarySave } from '../mediaManager/librarySave';
 
 
-const isInitialSegmentOnly = (cutSegments: StateSegment[]) => cutSegments.length === 0 || (cutSegments[0]?.initial && cutSegments[0].selected);
-
-export default ({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, customOutDir, cutSegments, mediaLibraryMedia }: {
+export default ({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, customOutDir, cutSegments, mediaLibraryMedia, onLibrarySaved }: {
   autoSaveProjectFile: boolean,
   storeProjectInWorkingDir: boolean,
   filePath: string | undefined,
@@ -24,6 +22,8 @@ export default ({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, custo
   cutSegments: StateSegment[],
   // The media library ("Media manager") record of the open file, if any. Its segments are then also saved to the library
   mediaLibraryMedia: { mediaId: number, filePath: string } | undefined,
+  // Called after segments have been saved to the media library
+  onLibrarySaved: () => void,
 }) => {
   const projectSuffix = 'proj.llc';
   // New LLC format can be stored along with input file or in working dir (customOutDir)
@@ -31,7 +31,7 @@ export default ({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, custo
   const getProjectFileSavePath = useCallback((storeProjectInWorkingDirIn: boolean) => getEdlFilePath(filePath, storeProjectInWorkingDirIn ? customOutDir : undefined), [getEdlFilePath, filePath, customOutDir]);
   const projectFileSavePath = useMemo(() => getProjectFileSavePath(storeProjectInWorkingDir), [getProjectFileSavePath, storeProjectInWorkingDir]);
 
-  const mediaId = mediaLibraryMedia != null && mediaLibraryMedia.filePath === filePath ? mediaLibraryMedia.mediaId : undefined;
+  const mediaId = getOpenFileMediaId(mediaLibraryMedia, filePath);
 
   const currentSaveOperation = useMemo(() => {
     if (!projectFileSavePath) return undefined;
@@ -42,32 +42,24 @@ export default ({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, custo
 
   // eslint-disable-next-line @eslint-react/naming-convention-ref-name -- TODO fix (new rule in @mifi/lint-config)
   const lastSaveOperation = useRef<typeof debouncedSaveOperation>(undefined);
-  const lastLibrarySaveRef = useRef<{ mediaId: number, segments: LibrarySegment[] }>(undefined);
+  const lastLibrarySaveRef = useRef<LibrarySave>(undefined);
 
   const saveToLibrary = useCallback(async (saveOperation: typeof debouncedSaveOperation) => {
     try {
       if (saveOperation?.mediaId == null) return;
       const { mediaId: saveMediaId } = saveOperation;
-
-      let segments: LibrarySegment[];
-      if (isInitialSegmentOnly(saveOperation.cutSegments)) {
-        // Only clear the library's segments when the user has removed all segments, not when the file was just opened
-        if (lastLibrarySaveRef.current?.mediaId !== saveMediaId) return;
-        segments = [];
-      } else {
-        segments = toLibrarySegments(saveOperation.cutSegments);
-      }
-
-      if (lastLibrarySaveRef.current?.mediaId === saveMediaId && isEqual(lastLibrarySaveRef.current.segments, segments)) return;
+      const segments = getLibrarySegmentsToSave({ mediaId: saveMediaId, cutSegments: saveOperation.cutSegments, lastSave: lastLibrarySaveRef.current });
+      if (segments == null) return;
 
       console.log('Saving segments to media library', saveMediaId, segments);
       await mainApi.mediaLibraryReplaceSegments(saveMediaId, segments);
       lastLibrarySaveRef.current = { mediaId: saveMediaId, segments };
+      onLibrarySaved();
     } catch (err) {
       errorToast(i18n.t('Unable to save segments to the media manager'));
       console.error('Failed to save segments to media library', err);
     }
-  }, []);
+  }, [onLibrarySaved]);
 
   const saveProjectFile = useCallback(async (saveOperation: typeof debouncedSaveOperation) => {
     try {

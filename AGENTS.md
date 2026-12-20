@@ -53,3 +53,7 @@ The clips come from `dist/feature-media-clips`. Missing ones are made from free 
 Each demo makes a plain master (`<scenario>.mp4`, for the website) and social media versions with the scenario's captions and zooms and an intro and outro card (`<scenario>-landscape.mp4`, and `<scenario>-vertical.mp4` for Reels, TikTok and Shorts). They have music: by default a track from `script/featureMedia/music.ts` (pick another with `--music <name>`, use an audio file, or `--music none`). The script prints the credit the track needs; add it to the post, e.g. `Music: "Werq" by Kevin MacLeod (incompetech.com), CC BY 4.0`. For sharp screenshots (e.g. for the website), record with `--scale 2` and Xvfb at `-screen 0 2048x1280x24`: the app is drawn at twice the pixels, and scenarios use the same coordinates.
 
 When a user-visible feature lands on master, suggest adding a scenario for it and recording it.
+
+## Media manager
+
+The Media manager (folder browser, segment #tags, tag search and its SQLite database) is a feature of this fork, not of upstream. Before merging upstream changes, or changing the upstream files it touches, read [MEDIA_MANAGER.md](./MEDIA_MANAGER.md), and run its checklist after a merge.

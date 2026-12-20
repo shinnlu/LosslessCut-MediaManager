@@ -18,7 +18,8 @@ import { formatDuration } from '../util/duration';
 import { getSuffixedOutPath } from '../util';
 import { loadLlcProject } from '../edlStore';
 import { basename, dirname, relative, sep } from '../util/path';
-import { isDirectory, listDirectory, toLibrarySegments } from '../util/mediaLibrary';
+import { isDirectory, listDirectory } from '../util/mediaLibrary';
+import { toLibrarySegments } from './librarySave';
 import type { DirListing } from '../util/mediaLibrary';
 import { isMediaFile, listFilesRecursively } from '../util/scanUnsupported';
 import { createSegment } from '../segments';
@@ -128,10 +129,12 @@ function Preview({ path, start, end }: { path: string, start: number, end: numbe
   );
 }
 
-export default function MediaManager({ onOpenMedia, onClose, onMergeSegments }: {
+export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, libraryVersion }: {
   onOpenMedia: (a: { path: string, segmentIndex?: number | undefined }) => Promise<void>,
   onClose: () => void,
   onMergeSegments: (results: SearchResult[]) => Promise<void>,
+  // Changes when segments have been saved to the library from the editor
+  libraryVersion: number,
 }) {
   const { t } = useTranslation();
 
@@ -200,13 +203,21 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments }: 
     })().catch((err: unknown) => console.error('Failed to list tags', err));
     return () => { canceled = true; };
     // Each folder has its own library
-  }, [rootDir, tagsVersion]);
+  }, [libraryVersion, rootDir, tagsVersion]);
 
   const refreshSummaries = useCallback(async (dirListing: DirListing) => {
     const paths = dirListing.files.filter((file) => file.isMedia).map((file) => file.path);
     const newSummaries = await mainApi.mediaLibraryGetMediaSummaries(paths);
     setSummaries(new Map(newSummaries.map((summary) => [summary.path, summary])));
   }, []);
+
+  // Show segments that were saved from the editor after the folder was listed
+  const summariesLibraryVersionRef = useRef(libraryVersion);
+  useEffect(() => {
+    if (listing == null || summariesLibraryVersionRef.current === libraryVersion) return;
+    summariesLibraryVersionRef.current = libraryVersion;
+    refreshSummaries(listing).catch((err: unknown) => console.error('Failed to refresh summaries', err));
+  }, [libraryVersion, listing, refreshSummaries]);
 
   // List the current folder, then add its media files to the library in the background (this also finds files that have been moved)
   useEffect(() => {
@@ -287,7 +298,7 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments }: 
       errorToast(t('Search failed'));
     });
     return () => { canceled = true; };
-  }, [debouncedSearchText, rootDir, searchActive, searchMode, searchTags, searchVersion, t]);
+  }, [debouncedSearchText, libraryVersion, rootDir, searchActive, searchMode, searchTags, searchVersion, t]);
 
   // Segments of the selected file
   const selectedFilePath = selection?.type === 'file' ? selection.path : undefined;

@@ -1,17 +1,7 @@
-import type { LibrarySegment } from '../../../main/mediaLibrary';
-import type { StateSegment } from '../types';
-import { getSegmentTags } from '../segments';
 import { isMediaFile } from './scanUnsupported';
 import { join } from './path';
 
 const { readdir, stat } = window.require('node:fs/promises');
-
-export const toLibrarySegments = (cutSegments: StateSegment[]): LibrarySegment[] => cutSegments.map((segment) => ({
-  start: segment.start,
-  end: segment.end,
-  name: segment.name,
-  tags: getSegmentTags(segment),
-}));
 
 export interface DirEntryFile {
   path: string,
