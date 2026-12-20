@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from 'react';
+import type { KeyboardEvent, MouseEvent } from 'react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'motion/react';
@@ -13,6 +13,13 @@ import type { ContextMenuTemplate, StateSegment } from '../types';
 import { getSimpleTags, parseSimpleTagsInput } from '../../../common/simpleTags';
 
 export const segmentTagsPanelWidth = 150;
+
+// Keyboard shortcuts only work when nothing has focus, so give it back after a click.
+// Otherwise e.g. Space would click the tag again instead of pausing, and other shortcuts would do nothing
+const blurAfter = (fn: () => void) => (e: MouseEvent<HTMLButtonElement>) => {
+  fn();
+  e.currentTarget.blur();
+};
 
 function TagChip({ name, count, active, disabled, onToggle, onAddToSelected, onRemoveFromAll }: {
   name: string,
@@ -43,7 +50,7 @@ function TagChip({ name, count, active, disabled, onToggle, onAddToSelected, onR
       ref={ref}
       type="button"
       disabled={disabled}
-      onClick={onToggle}
+      onClick={blurAfter(onToggle)}
       title={toggleTitles[toggleLabel]}
       style={{
         display: 'flex',
@@ -128,6 +135,8 @@ export default function SegmentTagsPanel({ cutSegments, currentSegIndex, onToggl
     if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
       e.preventDefault();
       addNewTags();
+      // Give focus back, so that keyboard shortcuts work again (e.g. to pause or to jump to the next segment)
+      e.currentTarget.blur();
     }
   };
 
@@ -158,7 +167,7 @@ export default function SegmentTagsPanel({ cutSegments, currentSegIndex, onToggl
         <datalist id={datalistId}>
           {allTags.map((tag) => <option key={tag} value={tag} />)}
         </datalist>
-        <button type="button" onClick={addNewTags} disabled={noCurrentSegment || newTagsInput.trim() === ''} title={t('Add')} style={{ flexShrink: 0, cursor: 'pointer', background: 'none', border: 'none', color: 'var(--gray-12)', padding: '0 .2em' }}>
+        <button type="button" onClick={blurAfter(addNewTags)} disabled={noCurrentSegment || newTagsInput.trim() === ''} title={t('Add')} style={{ flexShrink: 0, cursor: 'pointer', background: 'none', border: 'none', color: 'var(--gray-12)', padding: '0 .2em' }}>
           <FaPlus />
         </button>
       </div>
