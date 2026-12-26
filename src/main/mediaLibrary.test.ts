@@ -129,9 +129,9 @@ describe('segments, tags and search', () => {
   test('getMediaSummaries', async () => {
     const { pathA, pathB } = await setup();
     const summaries = library.getMediaSummaries([pathA, pathB, join(dir, 'unknown.mp4')]);
-    expect(summaries.map(({ path, segmentCount, tags }) => ({ path, segmentCount, tags })).toSorted((x, y) => x.path.localeCompare(y.path))).toStrictEqual([
-      { path: pathA, segmentCount: 2, tags: ['goal', 'replay'] },
-      { path: pathB, segmentCount: 2, tags: ['funny', 'goal'] },
+    expect(summaries.map(({ path, segmentCount, tagCount, tags }) => ({ path, segmentCount, tagCount, tags })).toSorted((x, y) => x.path.localeCompare(y.path))).toStrictEqual([
+      { path: pathA, segmentCount: 2, tagCount: 2, tags: ['goal', 'replay'] },
+      { path: pathB, segmentCount: 2, tagCount: 2, tags: ['funny', 'goal'] },
     ]);
   });
 

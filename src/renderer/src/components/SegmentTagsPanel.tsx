@@ -114,9 +114,12 @@ export default function SegmentTagsPanel({ cutSegments, currentSegIndex, onToggl
     return counts;
   }, [cutSegments]);
 
-  // Tags of this file first, then the other tags of the library
+  // Tags of this file first, then the other tags of the library (which come sorted by how many segments have them).
+  // The tags used the most come first
   const allTags = useMemo(() => {
-    const fileTags = countsInFile.keys().toArray().toSorted((a, b) => a.localeCompare(b));
+    const fileTags = countsInFile.entries().toArray()
+      .toSorted(([nameA, countA], [nameB, countB]) => countB - countA || nameA.localeCompare(nameB))
+      .map(([name]) => name);
     const known = new Set(fileTags.map((tag) => tag.toLowerCase()));
     return [...fileTags, ...libraryTags.filter((tag) => !known.has(tag.toLowerCase()))];
   }, [countsInFile, libraryTags]);

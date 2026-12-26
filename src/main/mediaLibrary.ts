@@ -36,6 +36,8 @@ export interface MediaSummary {
   mediaId: number,
   path: string,
   segmentCount: number,
+  // How many times the file's segments have been tagged (a segment with two tags counts twice)
+  tagCount: number,
   tags: string[],
 }
 
@@ -275,15 +277,17 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
     const rows = db.prepare(`
       SELECT m.id AS media_id, m.path,
         (SELECT COUNT(*) FROM segments s WHERE s.media_id = m.id) AS segment_count,
+        (SELECT COUNT(*) FROM segments s JOIN segment_tags st ON st.segment_id = s.id WHERE s.media_id = m.id) AS tag_count,
         (SELECT json_group_array(DISTINCT t.name) FROM segments s JOIN segment_tags st ON st.segment_id = s.id JOIN tags t ON t.id = st.tag_id WHERE s.media_id = m.id) AS tags_json
       FROM media m
       WHERE m.path IN (SELECT value FROM json_each(?))
-    `).all(JSON.stringify(paths.map((path) => toStoredPath(path)))) as { media_id: number, path: string, segment_count: number, tags_json: string }[];
+    `).all(JSON.stringify(paths.map((path) => toStoredPath(path)))) as { media_id: number, path: string, segment_count: number, tag_count: number, tags_json: string }[];
 
     return rows.map((row) => ({
       mediaId: row.media_id,
       path: fromStoredPath(row.path),
       segmentCount: row.segment_count,
+      tagCount: row.tag_count,
       tags: (JSON.parse(row.tags_json) as string[]).toSorted((a, b) => a.localeCompare(b)),
     }));
   }

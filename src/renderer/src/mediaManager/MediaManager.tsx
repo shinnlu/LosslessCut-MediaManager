@@ -395,7 +395,10 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, li
     return crumbs;
   }, [currentDir, rootDir]);
 
-  const visibleFiles = useMemo(() => (listing?.files ?? []).filter((file) => showAllFiles || file.isMedia), [listing, showAllFiles]);
+  // Files that have been tagged the most come first. The sort is stable, so files with the same count keep the folder's order
+  const visibleFiles = useMemo(() => (listing?.files ?? [])
+    .filter((file) => showAllFiles || file.isMedia)
+    .toSorted((a, b) => (summaries.get(b.path)?.tagCount ?? 0) - (summaries.get(a.path)?.tagCount ?? 0)), [listing, showAllFiles, summaries]);
 
   const searchModeLabels: Record<TagSearchMode, string> = { all: t('All tags'), any: t('Any tag') };
 
