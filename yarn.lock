@@ -9398,9 +9398,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"lossless-cut@workspace:.":
+"losslesscut-mediamanager@workspace:.":
   version: 0.0.0-use.local
-  resolution: "lossless-cut@workspace:."
+  resolution: "losslesscut-mediamanager@workspace:."
   dependencies:
     "@actions/artifact": "npm:^6.2.1"
     "@adamscybot/react-leaflet-component-marker": "npm:^2.0.3"

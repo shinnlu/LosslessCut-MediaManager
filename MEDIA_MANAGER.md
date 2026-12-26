@@ -66,6 +66,21 @@ App.tsx  (開檔、關檔、合併、切換畫面)                              
 | `src/renderer/src/util/scanUnsupported.ts` | 匯出 `isMediaFile` | — |
 | `locales/en`、`locales/zh_Hant` | 新字串（`yarn scan-i18n` 產生英文，繁中手動補） | — |
 
+### 程式名稱
+
+這個 fork 的名稱是 LosslessCut-MediaManager，以下檔案因此和上游不同，合併時要保留 fork 的名稱：
+
+| 檔案 | 改了什麼 |
+|---|---|
+| `package.json`、`yarn.lock` | `name`（`losslesscut-mediamanager`）、`productName` |
+| `src/main/common.ts`、`src/renderer/index.html` | `appName`、視窗標題 |
+| `script/checkLicenses.ts` | GPL 例外清單中的套件名稱 |
+| `.github/workflows/build.yml` | 打包後的檔名（由 `productName` 決定） |
+| `src/main/userDataPath.ts`（新增） | 設定資料夾固定用原本的 `LosslessCut`，改名前的設定才不會消失。`src/main/index.ts` 必須在 `logger.js` **之前** import 它，因為 `logger.ts` 載入時就會讀這個路徑 |
+| `README.md`、`README-zh.md`（新增）、`readme-images/`（新增） | 只介紹 fork 的功能。上游的 README 修改不用合併 |
+
+`appId`、Linux 執行檔名、`.losslesscut` 資料夾和介面文字中的「LosslessCut」刻意不改。
+
 ### App.tsx 裡的媒體管理程式
 
 在 App.tsx 裡搜尋 `mediaManager`、`mediaLibrary`、`MediaManager` 就能找到：

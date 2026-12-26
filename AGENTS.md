@@ -18,7 +18,7 @@ If a commit adds a visual or especially interesting feature (one that's easy to 
 
 ## Features list
 
-[`docs/features.md`](docs/features.md) is the full list of features and example use cases (https://losslesscut.app/docs/features). When a commit adds a user-visible feature, or changes or removes one, update it in the same commit, in the matching section. The README (`## Features`) and the homepage (`features` in `website/src/components/Home.tsx`) only show the same 9 highlights: if the new feature is one of the most important for new users, suggest to the user whether it should replace one of them, and keep the two in sync. When adding a language to `langNames` (`src/common/i18n.ts`), update the language count in `docs/features.md` and on the homepage.
+[`docs/features.md`](docs/features.md) is the full list of features and example use cases (https://losslesscut.app/docs/features). When a commit adds a user-visible feature, or changes or removes one, update it in the same commit, in the matching section. The README only presents the features that this fork adds, with the media manager first: when one of them is added, changed or removed, update it there too, in both `README.md` and its Traditional Chinese version `README-zh.md` (keep them in sync), and replace the screenshots in `readme-images/` that no longer match. Never use the user's own videos or paths in screenshots. The homepage (`features` in `website/src/components/Home.tsx`) shows upstream's 9 highlights. When adding a language to `langNames` (`src/common/i18n.ts`), update the language count in `docs/features.md` and on the homepage.
 
 ## FFmpeg
 

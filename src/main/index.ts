@@ -26,6 +26,7 @@ import type { Asyncify } from 'type-fest';
 import { downloadChromeExtension } from 'electron-devtools-installer/dist/downloadChromeExtension.js';
 import mitt from 'mitt';
 
+import './userDataPath.js'; // must be before logger.js
 import logger from './logger.js';
 import menu from './menu.js';
 import * as configStore from './configStore.js';

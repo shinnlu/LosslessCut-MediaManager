@@ -1,2 +1,2 @@
-export const appName = 'LosslessCut';
+export const appName = 'LosslessCut-MediaManager';
 export const copyrightYear = 2026;
