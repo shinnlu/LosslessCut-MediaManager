@@ -102,7 +102,7 @@ import getSwal, { errorToast, showPlaybackFailedMessage } from './swal';
 import { adjustRate } from './util/rate-calculator';
 import { askExtractFramesAsImages } from './dialogs/extractFrames';
 import type { CleanupChoicesType, OpenFileResponse } from './dialogs';
-import { askForOutDir, askForImportChapters, askForFileOpenAction, askForScanRecordAction, askForSubfolderScanRecordsAction, showDiskFull, showExportFailedDialog, showConcatFailedDialog, openYouTubeChaptersDialog, showRefuseToOverwrite, showOpenDialog, showMuxNotSupported, promptDownloadMediaUrl, showOutputNotWritable, deleteFiles, mustDisallowVob, toastError, renameTagDialog } from './dialogs';
+import { askForOutDir, askForImportChapters, askForFileOpenAction, askForScanRecordAction, askForSubfolderScanRecordsAction, showDiskFull, showExportFailedDialog, showConcatFailedDialog, openYouTubeChaptersDialog, showRefuseToOverwrite, showOpenDialog, showMuxNotSupported, promptDownloadMediaUrl, showOutputNotWritable, deleteFiles, mustDisallowVob, toastError, renameTagDialog, addSimpleTagsDialog } from './dialogs';
 import { openSendReportDialog } from './reporting';
 import { sortSegments, convertSegmentsToChaptersWithGaps, hasAnySegmentOverlap, isDurationValid, getPlaybackAction, getSegmentTags, filterNonMarkers, isInitialSegment, getExtractedFramesSegPrefix } from './segments';
 import type { GenerateMergedOutFileNamesParams, GeneratedOutFileNames } from './util/outputNameTemplate';
@@ -116,7 +116,7 @@ import type { CaptureFormat, KeyboardAction, ApiActionRequest } from '../../comm
 import { openFilesActionArgsSchema } from '../../common/types.js';
 import type { FFprobeChapter, FFprobeStream } from '../../common/ffprobe.js';
 import { parseFfprobeDuration } from '../../common/util.js';
-import { isSameSimpleTag } from '../../common/simpleTags';
+import { isSameSimpleTag, parseSimpleTagsInput } from '../../common/simpleTags';
 
 import useLoading from './hooks/useLoading';
 import useVideo from './hooks/useVideo';
@@ -140,6 +140,7 @@ import SegmentTagsPanel from './components/SegmentTagsPanel';
 import TagCategoriesDialog from './components/TagCategoriesDialog';
 import { findIncompatibleSources, getChapterName, getCutSegmentArgs, getMergeChapters } from './mediaManager/mergeSegments';
 import type { MergeItem } from './mediaManager/mergeSegments';
+import { getOpenFileMediaId } from './mediaManager/librarySave';
 import type { LibrarySegment, SearchResult } from '../../main/mediaLibrary';
 import type { AppEvent } from '../../main/index.js';
 import { appName } from '../../main/common.js';
@@ -1982,6 +1983,35 @@ function App() {
     setMediaManagerVisible(true);
   }, [closeFileWithConfirm, isFileOpened, mediaManagerVisible]);
 
+  // Adds tags to a whole file in the media library. Asks for them if no names are given
+  const addMediaTags = useCallback(async (mediaId: number, namesIn?: string[]) => {
+    try {
+      let names = namesIn;
+      if (names == null) {
+        const [existingTags, categories] = await Promise.all([mainApi.mediaLibraryListTags(), mainApi.mediaLibraryListTagCategories()]);
+        const value = await addSimpleTagsDialog({ title: i18n.t('Add tags to the whole video'), existingTags, categories });
+        if (value == null) return;
+        names = parseSimpleTagsInput(value);
+      }
+      if (names.length === 0) return;
+      await mainApi.mediaLibraryAddMediaTags(mediaId, names);
+      onLibrarySaved();
+    } catch (err) {
+      console.error('Failed to add tags to file', err);
+      errorToast(i18n.t('Failed to change the tags of the video'));
+    }
+  }, [onLibrarySaved]);
+
+  const removeMediaTag = useCallback(async (mediaId: number, name: string) => {
+    try {
+      await mainApi.mediaLibraryRemoveMediaTag(mediaId, name);
+      onLibrarySaved();
+    } catch (err) {
+      console.error('Failed to remove tag from file', err);
+      errorToast(i18n.t('Failed to change the tags of the video'));
+    }
+  }, [onLibrarySaved]);
+
   // Asks for a new name of a tag, and renames it in all files of the media library and the open file, or only in one file (mediaId, or the open file).
   // Returns the names if it was renamed
   const renameTag = useCallback(async ({ name: oldName, mediaId, openFileOnly = false }: { name: string, mediaId?: number | undefined, openFileOnly?: boolean }) => {
@@ -2000,7 +2030,7 @@ function App() {
         const confirmed = await confirmDialog({
           title: i18n.t('Rename #{{oldName}} to #{{newName}}?', { oldName, newName }),
           description: [
-            i18n.t('The tag is renamed in all videos of the media manager folder ({{count}} segments), and in their project files.', { count }),
+            i18n.t('The tag is renamed in all videos of the media manager folder (it is used {{count}} times), and in their project files.', { count }),
             ...(existingTag != null ? [i18n.t('The tag #{{newName}} already exists, so the two tags become one. They cannot be separated again.', { newName })] : []),
           ].join(' '),
           confirmButtonText: i18n.t('Rename'),
@@ -2010,8 +2040,15 @@ function App() {
 
       // Rename in the open file first, or else its next automatic save would bring back the old name
       if (allFiles || openFileOnly || mediaLibraryMedia?.mediaId === mediaId) renameSimpleTagInAllSegments(oldName, newName);
-      // The open file is then saved as usual
-      if (openFileOnly) return { oldName, newName };
+      if (openFileOnly) {
+        // The segments are then saved as usual, but the tags of the whole file are only in the library
+        const openMediaId = getOpenFileMediaId(mediaLibraryMedia, filePath);
+        if (openMediaId != null) {
+          await mainApi.mediaLibraryRenameTag({ oldName, newName, mediaId: openMediaId });
+          onLibrarySaved();
+        }
+        return { oldName, newName };
+      }
 
       const { media } = await mainApi.mediaLibraryRenameTag({ oldName, newName, mediaId });
 
@@ -2049,7 +2086,7 @@ function App() {
       errorToast(i18n.t('Failed to rename the tag'));
       return undefined;
     }
-  }, [autoSaveProjectFile, confirmDialog, customOutDir, filePath, getEdlFilePath, mediaLibraryMedia?.mediaId, onLibrarySaved, renameSimpleTagInAllSegments]);
+  }, [autoSaveProjectFile, confirmDialog, customOutDir, filePath, getEdlFilePath, mediaLibraryMedia, onLibrarySaved, renameSimpleTagInAllSegments]);
 
   const batchFileJump = useCallback((direction: number, alsoOpen: boolean) => {
     if (batchFiles.length === 0) return;
@@ -3299,6 +3336,9 @@ function App() {
                         onRenameTagInFile={(name) => renameTag({ name, openFileOnly: true })}
                         onRenameTagInAllFiles={(name) => renameTag({ name })}
                         onManageCategories={showTagCategoriesDialog}
+                        mediaId={getOpenFileMediaId(mediaLibraryMedia, filePath)}
+                        onAddMediaTags={addMediaTags}
+                        onRemoveMediaTag={removeMediaTag}
                         // The versions only increase, so their sum changes when any of them does
                         tagsVersion={mediaLibraryVersion + tagCategoriesVersion}
                         onCategoriesChanged={onTagCategoriesChanged}
@@ -3410,6 +3450,8 @@ function App() {
                     libraryVersion={mediaLibraryVersion}
                     categoriesVersion={tagCategoriesVersion}
                     onRenameTag={renameTag}
+                    onAddMediaTags={addMediaTags}
+                    onRemoveMediaTag={removeMediaTag}
                     onManageCategories={showTagCategoriesDialog}
                     onCategoriesChanged={onTagCategoriesChanged}
                   />

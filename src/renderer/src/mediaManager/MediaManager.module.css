@@ -145,6 +145,13 @@
   white-space: nowrap;
 }
 
+/* A tag of the whole file */
+.mediaChip {
+  composes: chip;
+  border: 1px solid var(--cyan-9);
+  background-color: transparent;
+}
+
 .chipButton {
   composes: chip;
   cursor: pointer;

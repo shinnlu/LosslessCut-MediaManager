@@ -50,6 +50,8 @@ The tags panel sits next to the segment list, with the tags you use the most at 
 
 <img src="readme-images/tags-panel.png" width="900" alt="The tags panel next to the segment list, with tags in categories" />
 
+Some tags fit the whole video, like `#japan` or `#2026`. Add them to the video itself, right from the file list or while you're editing, with no segment needed. Then search for `#japan` and `#goal` together to find the goals in your videos from Japan.
+
 When the list grows, sort your tags into categories. Changed your mind about a name? Rename a tag in one video, or in every video in the folder at once.
 
 ## More additions

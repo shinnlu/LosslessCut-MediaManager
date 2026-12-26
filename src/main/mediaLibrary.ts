@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 
-import { getSimpleTags, parseSimpleTagsInput, renameSimpleTag } from '../common/simpleTags.js';
+import { getSimpleTags, isSameSimpleTag, normalizeSimpleTag, parseSimpleTagsInput, renameSimpleTag } from '../common/simpleTags.js';
 import { computeFingerprint as defaultComputeFingerprint } from './fingerprint.js';
 
 
@@ -12,7 +12,7 @@ import { computeFingerprint as defaultComputeFingerprint } from './fingerprint.j
 // With a rootDir, the paths of the files inside it are stored relative to it (with / as separator),
 // so that the database still matches the files after the whole folder has been moved (e.g. a drive that got another letter).
 
-const schemaVersion = 2;
+const schemaVersion = 3;
 
 export interface MediaRecord {
   id: number,
@@ -36,14 +36,17 @@ export interface MediaSummary {
   mediaId: number,
   path: string,
   segmentCount: number,
-  // How many times the file's segments have been tagged (a segment with two tags counts twice)
+  // How many times the file and its segments have been tagged (a segment with two tags counts twice)
   tagCount: number,
+  // Tags of the file's segments
   tags: string[],
+  // Tags of the whole file
+  mediaTags: string[],
 }
 
 export interface LibraryTag {
   name: string,
-  // How many segments have the tag. Tags with a category are kept when no segment has them anymore
+  // How many segments and files have the tag. Tags with a category are kept when nothing has them anymore
   count: number,
   categoryId: number | undefined,
 }
@@ -55,7 +58,7 @@ export interface TagCategory {
 
 export interface RenameTagResult {
   numSegments: number,
-  // The files that had the tag. missing: the file isn't at its stored path anymore
+  // The files with segments that had the tag (not files that only had it themselves, because that isn't stored in project files). missing: the file isn't at its stored path anymore
   media: { mediaId: number, path: string | undefined, missing: boolean }[],
 }
 
@@ -72,11 +75,15 @@ export interface SearchResult {
   mediaId: number,
   mediaPath: string | undefined,
   missing: boolean,
-  segmentIndex: number,
+  // undefined: the whole file was found by its own tags
+  segmentIndex: number | undefined,
   start: number,
   end: number | undefined,
   name: string,
+  // Tags of the segment (empty for a whole file)
   tags: string[],
+  // Tags of the whole file
+  mediaTags: string[],
 }
 
 // - unchanged: found by path, and the file looks unchanged
@@ -192,6 +199,17 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
           ALTER TABLE tags ADD COLUMN category_id INTEGER REFERENCES tag_categories(id) ON DELETE SET NULL;
         `);
       }
+      if (version < 3) {
+        // Tags of whole files. Unlike the tags of segments, they are only kept here and not in project files
+        db.exec(`
+          CREATE TABLE media_tags (
+            media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+            tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+            PRIMARY KEY (media_id, tag_id)
+          );
+          CREATE INDEX media_tags_tag_id ON media_tags(tag_id);
+        `);
+      }
       // PRAGMA doesn't support parameters, and schemaVersion is a constant number
       // eslint-disable-next-line unicorn-js/no-unsafe-sqlite-interpolation
       db.exec(`PRAGMA user_version = ${schemaVersion}`);
@@ -284,7 +302,33 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
 
   // Tags with a category are kept, so that they can still be chosen
   function removeUnusedTags() {
-    db.exec('DELETE FROM tags WHERE category_id IS NULL AND id NOT IN (SELECT tag_id FROM segment_tags)');
+    db.exec('DELETE FROM tags WHERE category_id IS NULL AND id NOT IN (SELECT tag_id FROM segment_tags) AND id NOT IN (SELECT tag_id FROM media_tags)');
+  }
+
+  const parseTagsJson = (json: string) => (JSON.parse(json) as string[]).toSorted((a, b) => a.localeCompare(b));
+
+  // Tags of the whole file
+  function getMediaTags(mediaId: number) {
+    const rows = db.prepare('SELECT t.name FROM media_tags mt JOIN tags t ON t.id = mt.tag_id WHERE mt.media_id = ?').all(mediaId) as { name: string }[];
+    return rows.map(({ name }) => name).toSorted((a, b) => a.localeCompare(b));
+  }
+
+  function addMediaTags(mediaId: number, names: string[]) {
+    transaction(() => {
+      for (const nameIn of names) {
+        const name = normalizeSimpleTag(nameIn);
+        if (name == null) continue;
+        db.prepare('INSERT OR IGNORE INTO tags (name) VALUES (?)').run(name);
+        db.prepare('INSERT OR IGNORE INTO media_tags (media_id, tag_id) VALUES (?, ?)').run(mediaId, getTagRow(name)!.id);
+      }
+    });
+  }
+
+  function removeMediaTag(mediaId: number, name: string) {
+    transaction(() => {
+      db.prepare('DELETE FROM media_tags WHERE media_id = ? AND tag_id IN (SELECT id FROM tags WHERE name = ?)').run(mediaId, name);
+      removeUnusedTags();
+    });
   }
 
   // Must be called in a transaction
@@ -310,26 +354,29 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
     const rows = db.prepare(`
       SELECT m.id AS media_id, m.path,
         (SELECT COUNT(*) FROM segments s WHERE s.media_id = m.id) AS segment_count,
-        (SELECT COUNT(*) FROM segments s JOIN segment_tags st ON st.segment_id = s.id WHERE s.media_id = m.id) AS tag_count,
-        (SELECT json_group_array(DISTINCT t.name) FROM segments s JOIN segment_tags st ON st.segment_id = s.id JOIN tags t ON t.id = st.tag_id WHERE s.media_id = m.id) AS tags_json
+        (SELECT COUNT(*) FROM segments s JOIN segment_tags st ON st.segment_id = s.id WHERE s.media_id = m.id)
+          + (SELECT COUNT(*) FROM media_tags mt WHERE mt.media_id = m.id) AS tag_count,
+        (SELECT json_group_array(DISTINCT t.name) FROM segments s JOIN segment_tags st ON st.segment_id = s.id JOIN tags t ON t.id = st.tag_id WHERE s.media_id = m.id) AS tags_json,
+        (SELECT json_group_array(t.name) FROM media_tags mt JOIN tags t ON t.id = mt.tag_id WHERE mt.media_id = m.id) AS media_tags_json
       FROM media m
       WHERE m.path IN (SELECT value FROM json_each(?))
-    `).all(JSON.stringify(paths.map((path) => toStoredPath(path)))) as { media_id: number, path: string, segment_count: number, tag_count: number, tags_json: string }[];
+    `).all(JSON.stringify(paths.map((path) => toStoredPath(path)))) as { media_id: number, path: string, segment_count: number, tag_count: number, tags_json: string, media_tags_json: string }[];
 
     return rows.map((row) => ({
       mediaId: row.media_id,
       path: fromStoredPath(row.path),
       segmentCount: row.segment_count,
       tagCount: row.tag_count,
-      tags: (JSON.parse(row.tags_json) as string[]).toSorted((a, b) => a.localeCompare(b)),
+      tags: parseTagsJson(row.tags_json),
+      mediaTags: parseTagsJson(row.media_tags_json),
     }));
   }
 
   function listTags(): LibraryTag[] {
     const rows = db.prepare(`
-      SELECT t.name, COUNT(st.segment_id) AS count, t.category_id
-      FROM tags t LEFT JOIN segment_tags st ON st.tag_id = t.id
-      GROUP BY t.id
+      SELECT t.name, t.category_id,
+        (SELECT COUNT(*) FROM segment_tags st WHERE st.tag_id = t.id) + (SELECT COUNT(*) FROM media_tags mt WHERE mt.tag_id = t.id) AS count
+      FROM tags t
       ORDER BY count DESC, t.name
     `).all() as { name: string, count: number, category_id: number | null }[];
     return rows.map(({ name, count, category_id: categoryId }) => ({ name, count, categoryId: categoryId ?? undefined }));
@@ -371,7 +418,7 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
     });
   }
 
-  // The tag can be one that hasn't been saved with any segment yet. null: uncategorized
+  // The tag can be one that hasn't been saved with any segment or file yet. null: uncategorized
   function setTagCategory(tagName: string, categoryId: number | null) {
     transaction(() => {
       db.prepare('INSERT OR IGNORE INTO tags (name) VALUES (?)').run(tagName);
@@ -380,7 +427,7 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
     });
   }
 
-  // Renames a tag in all files, or only in one file (mediaId). If there is already a tag with the new name, the two become one.
+  // Renames a tag of segments and files, in all files or only in one file (mediaId). If there is already a tag with the new name, the two become one.
   function renameTag({ oldName, newName, mediaId }: { oldName: string, newName: string, mediaId?: number | undefined }): RenameTagResult {
     const [parsedName, ...rest] = parseSimpleTagsInput(newName);
     if (parsedName !== newName || rest.length > 0) throw new Error('Invalid tag name');
@@ -401,8 +448,16 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
           db.prepare('UPDATE tags SET name = ? WHERE id = ?').run(newName, oldTag.id);
         } else {
           db.prepare('UPDATE tags SET category_id = ? WHERE id = ?').run(newTag.category_id ?? oldTag.category_id, newTag.id);
-          // Also removes it from segment_tags
+          // The tag can already be there, if a file had both. What's left is removed together with the old tag
+          db.prepare('UPDATE OR IGNORE media_tags SET tag_id = ? WHERE tag_id = ?').run(newTag.id, oldTag.id);
+          // Also removes it from segment_tags and media_tags
           db.prepare('DELETE FROM tags WHERE id = ?').run(oldTag.id);
+        }
+      } else if (!isSameSimpleTag(oldName, newName)) {
+        const { changes } = db.prepare('DELETE FROM media_tags WHERE media_id = ? AND tag_id = ?').run(mediaId, oldTag.id);
+        if (Number(changes) > 0) {
+          db.prepare('INSERT OR IGNORE INTO tags (name) VALUES (?)').run(newName);
+          db.prepare('INSERT OR IGNORE INTO media_tags (media_id, tag_id) VALUES (?, ?)').run(mediaId, getTagRow(newName)!.id);
         }
       }
 
@@ -423,6 +478,8 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
     });
   }
 
+  // A segment also has the tags of its file, but it's only found if at least one of the tags is its own.
+  // Files whose own tags match are found too, as one result for the whole file (only when searching by tags).
   function searchSegments({ tags = [], mode = 'all', text, limit = 5000 }: SearchQuery): SearchResult[] {
     const trimmedText = text?.trim() ?? '';
     const pattern = `%${escapeLike(trimmedText)}%`;
@@ -430,16 +487,35 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
 
     // Each condition is skipped when its parameter is empty, so that the query is always the same
     const rows = db.prepare(`
-      SELECT m.id AS media_id, m.path, s.ord, s.start, s."end", s.name, s.tags_json
-      FROM segments s JOIN media m ON m.id = s.media_id
-      WHERE (:numTags = 0 OR s.id IN (
-          SELECT st.segment_id FROM segment_tags st JOIN tags t ON t.id = st.tag_id
-          WHERE t.name IN (SELECT value FROM json_each(:tagsJson))
-          GROUP BY st.segment_id
-          HAVING :mode = 'any' OR COUNT(DISTINCT t.id) = :numTags
-        ))
-        AND (:text = '' OR s.name LIKE :pattern ESCAPE :escapeChar OR m.path LIKE :pattern ESCAPE :escapeChar)
-      ORDER BY m.path, s.ord
+      WITH search_tags AS (
+        SELECT id FROM tags WHERE name IN (SELECT value FROM json_each(:tagsJson))
+      ), results AS (
+        SELECT s.media_id, s.ord, s.start, s."end", s.name, s.tags_json
+        FROM segments s JOIN media m ON m.id = s.media_id
+        WHERE (:numTags = 0 OR (
+            s.id IN (SELECT segment_id FROM segment_tags WHERE tag_id IN (SELECT id FROM search_tags))
+            AND (:mode = 'any' OR :numTags = (
+              SELECT COUNT(*) FROM search_tags t
+              WHERE EXISTS (SELECT 1 FROM segment_tags st WHERE st.segment_id = s.id AND st.tag_id = t.id)
+                OR EXISTS (SELECT 1 FROM media_tags mt WHERE mt.media_id = s.media_id AND mt.tag_id = t.id)
+            ))
+          ))
+          AND (:text = '' OR s.name LIKE :pattern ESCAPE :escapeChar OR m.path LIKE :pattern ESCAPE :escapeChar)
+        UNION ALL
+        SELECT m.id, NULL, 0, NULL, '', '{}'
+        FROM media m
+        WHERE m.id IN (
+            SELECT media_id FROM media_tags WHERE tag_id IN (SELECT id FROM search_tags)
+            GROUP BY media_id
+            HAVING :mode = 'any' OR COUNT(*) = :numTags
+          )
+          AND (:text = '' OR m.path LIKE :pattern ESCAPE :escapeChar)
+      )
+      SELECT r.*, m.path,
+        (SELECT json_group_array(t.name) FROM media_tags mt JOIN tags t ON t.id = mt.tag_id WHERE mt.media_id = m.id) AS media_tags_json
+      FROM results r JOIN media m ON m.id = r.media_id
+      -- The whole file (NULL) comes before its segments
+      ORDER BY m.path, m.id, r.ord
       LIMIT :limit
     `).all({
       numTags: numDistinctTags,
@@ -449,7 +525,7 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
       pattern,
       escapeChar: '\\',
       limit,
-    }) as { media_id: number, path: string | null, ord: number, start: number, end: number | null, name: string, tags_json: string }[];
+    }) as { media_id: number, path: string | null, ord: number | null, start: number, end: number | null, name: string, tags_json: string, media_tags_json: string }[];
 
     const existsByPath = new Map<string, boolean>();
     const pathExists = (path: string) => {
@@ -465,11 +541,12 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
       mediaId: row.media_id,
       mediaPath: row.path != null ? fromStoredPath(row.path) : undefined,
       missing: row.path == null || !pathExists(fromStoredPath(row.path)),
-      segmentIndex: row.ord,
+      segmentIndex: row.ord ?? undefined,
       start: row.start,
       end: row.end ?? undefined,
       name: row.name,
       tags: getSimpleTags(JSON.parse(row.tags_json)),
+      mediaTags: parseTagsJson(row.media_tags_json),
     }));
   }
 
@@ -559,6 +636,9 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
     getMediaByPath,
     getSegments,
     replaceSegments,
+    getMediaTags,
+    addMediaTags,
+    removeMediaTag,
     getMediaSummaries,
     listTags,
     listTagCategories,

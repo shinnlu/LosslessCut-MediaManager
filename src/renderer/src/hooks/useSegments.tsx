@@ -899,7 +899,7 @@ function useSegments({ filePath, workingRef, setWorking, setProgress, videoStrea
       console.error('Failed to list media library tags', err);
       return [[], []];
     });
-    const value = await addSimpleTagsDialog({ existingTags, categories });
+    const value = await addSimpleTagsDialog({ title: i18n.t('Add tags to selected segments'), existingTags, categories });
     if (value == null) return;
     const names = parseSimpleTagsInput(value);
     if (names.length === 0) return;

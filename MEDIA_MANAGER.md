@@ -19,7 +19,7 @@ App.tsx  (開檔、關檔、合併、切換畫面)                              
 
 | 檔案 | 用途 |
 |---|---|
-| `src/main/mediaLibrary.ts`（+test） | 資料庫：media／segments／tags／segment_tags／tag_categories 五張表，schema 版本記在 `PRAGMA user_version`。路徑存成相對於開啟目錄的路徑，並從舊的單一資料庫匯入（`importFromLibrary`） |
+| `src/main/mediaLibrary.ts`（+test） | 資料庫：media／segments／tags／segment_tags／media_tags／tag_categories 六張表，schema 版本記在 `PRAGMA user_version`。路徑存成相對於開啟目錄的路徑，並從舊的單一資料庫匯入（`importFromLibrary`） |
 | `src/main/fingerprint.ts`（+test） | 快速指紋：`大小:CRC32(開頭、中間、結尾各 1MB)` |
 | `src/common/simpleTags.ts`（+test） | 簡單標籤：片段 tags 裡 key 為 `#名稱`、value 為 `''` 的項目。.llc 格式不用改 |
 | `src/renderer/src/mediaManager/MediaManager.tsx`（+css） | 媒體管理畫面：目錄樹、檔案清單、標籤搜尋、預覽、合併 |
@@ -29,6 +29,7 @@ App.tsx  (開檔、關檔、合併、切換畫面)                              
 | `src/renderer/src/components/SegmentTagsPanel.tsx` | 「待匯出的段落」右邊的標籤框，依分類分組 |
 | `src/renderer/src/components/TagCategoriesDialog.tsx` | 「標籤分類」對話框：新增、改名、刪除、排序 |
 | `src/renderer/src/hooks/useTagCategories.ts` | 讀取標籤和分類，以及右鍵選單的「分類」子選單。標籤框、媒體管理、分類對話框共用 |
+| `src/renderer/src/hooks/useMediaTags.ts` | 讀取一支影片的影片標籤。標籤框和媒體管理的預覽共用 |
 | `src/renderer/src/util/mediaLibrary.ts` | 讀取資料夾內容（一層） |
 
 ### 資料庫位置
@@ -41,7 +42,14 @@ App.tsx  (開檔、關檔、合併、切換畫面)                              
 
 - 一個標籤最多屬於一個分類（`tags.category_id`）。沒有片段使用的標籤會自動刪除，但有分類的會保留。
 - 標籤名稱存在兩個地方：資料庫和影片旁的 `-proj.llc`。改名時兩邊都要改，不然從別的方式開檔時，.llc 的舊名稱會存回資料庫。
-- 「在此影片改名」（標籤框）只改編輯器裡的片段，由自動儲存寫入。其他改名走 App.tsx 的 `renameTag`：**先改編輯器裡的片段**，再改資料庫，最後改 .llc。順序反過來的話，延遲中的自動儲存會把舊名稱寫回去。
+- 「在此影片改名」（標籤框）先改編輯器裡的片段，由自動儲存寫入，再改資料庫（影片標籤只在那裡）。其他改名走 App.tsx 的 `renameTag`：**先改編輯器裡的片段**，再改資料庫，最後改 .llc。順序反過來的話，延遲中的自動儲存會把舊名稱寫回去。
+
+### 影片標籤
+
+- 標籤也可以屬於整部影片（`media_tags`），和片段標籤共用 `tags` 表，所以分類和改名都通用。
+- 影片標籤**只存在資料庫**，不寫進 `-proj.llc`，因此只有資料庫裡的影片能加，也不經過 `useSegmentsAutoSave`。增減走 App.tsx 的 `addMediaTags`、`removeMediaTag`，會立刻寫入。
+- 搜尋時，片段視為也有影片的標籤，但自己至少要符合一個。影片自己的標籤符合時，另外列一筆「整部影片」（`SearchResult.segmentIndex` 為 `undefined`）。
+- 檔案還沒加進資料庫時，不能在媒體管理加標籤。不要改成在那時呼叫 `resolveMedia`：索引只會替自己新增的檔案匯入 .llc。
 
 ## 動到的上游檔案（合併時可能衝突）
 
@@ -106,6 +114,7 @@ App.tsx  (開檔、關檔、合併、切換畫面)                              
    - 雙擊影片進入編輯畫面，點標籤框加一個標籤後，**馬上**按上方「媒體管理」按鈕。回到清單時，該檔案和標籤列的數字都要更新。
    - 用標籤搜尋，再雙擊結果，要能開檔並跳到該片段。
    - 勾選兩個片段合併，輸出檔要能播放，而且有章節。
+   - 右鍵沒有片段的影片加上標籤，清單和標籤列要更新，而且不會產生 .llc。用這個標籤搜尋，要列出「整部影片」。
    - 右鍵標籤設定分類，標籤框和媒體管理的標籤列都要分組。
    - 右鍵標籤「在所有影片改名」，再用拖曳開啟另一支有該標籤的影片，不能出現舊名稱。
    - 把一支影片搬到子資料夾後，再進入那個資料夾，片段要還在（靠指紋認回）。

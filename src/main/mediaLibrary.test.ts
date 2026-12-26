@@ -220,6 +220,102 @@ describe('segments, tags and search', () => {
     expect(library.listTags().find(({ name }) => name === 'score')).toStrictEqual({ name: 'score', count: 1, categoryId: undefined });
   });
 
+  describe('tags of whole files', () => {
+    const search = (query: Parameters<MediaLibrary['searchSegments']>[0]) => library.searchSegments(query).map((r) => [r.mediaPath, r.segmentIndex]);
+
+    test('add and remove', async () => {
+      const { a, b, pathA } = await setup();
+      library.addMediaTags(a.id, ['#Japan', 'GOAL', ' ', 'japan']);
+      expect(library.getMediaTags(a.id)).toStrictEqual(['goal', 'Japan']);
+      expect(library.getMediaTags(b.id)).toStrictEqual([]);
+      expect(library.listTags().map(({ name, count }) => [name, count])).toStrictEqual([['goal', 3], ['funny', 1], ['Japan', 1], ['replay', 1]]);
+      expect(library.getMediaSummaries([pathA])[0]).toMatchObject({ segmentCount: 2, tagCount: 4, tags: ['goal', 'replay'], mediaTags: ['goal', 'Japan'] });
+
+      // Saving segments keeps them
+      library.replaceSegments(a.id, []);
+      expect(library.getMediaTags(a.id)).toStrictEqual(['goal', 'Japan']);
+
+      library.removeMediaTag(a.id, 'JAPAN');
+      expect(library.getMediaTags(a.id)).toStrictEqual(['goal']);
+      expect(library.listTags().map(({ name }) => name)).not.toContain('Japan');
+    });
+
+    test('are kept when the file is moved', async () => {
+      const { a, pathA } = await setup();
+      library.addMediaTags(a.id, ['japan']);
+      const newPath = join(dir, 'renamed.mp4');
+      await rename(pathA, newPath);
+      const { media } = await library.resolveMedia(newPath);
+      expect(library.getMediaTags(media.id)).toStrictEqual(['japan']);
+    });
+
+    test('search', async () => {
+      const { a, pathA, pathB } = await setup();
+      library.addMediaTags(a.id, ['japan', '2026']);
+
+      // Only the file, not each of its segments
+      expect(library.searchSegments({ tags: ['Japan'] })).toStrictEqual([
+        { mediaId: a.id, mediaPath: pathA, missing: false, segmentIndex: undefined, start: 0, end: undefined, name: '', tags: [], mediaTags: ['2026', 'japan'] },
+      ]);
+      expect(search({ tags: ['japan', '2026'] })).toStrictEqual([[pathA, undefined]]);
+      // Segments also have the tags of their file
+      expect(search({ tags: ['japan', 'goal'] })).toStrictEqual([[pathA, 1]]);
+      expect(search({ tags: ['japan', 'funny'] })).toStrictEqual([]);
+      expect(search({ tags: ['japan', 'unknown'] })).toStrictEqual([]);
+      expect(search({ tags: ['japan', 'goal'], mode: 'any' })).toStrictEqual([[pathA, undefined], [pathA, 1], [pathB, 0]]);
+
+      expect(search({ tags: ['japan'], text: 'a.mp4' })).toStrictEqual([[pathA, undefined]]);
+      expect(search({ tags: ['japan'], text: 'b.mp4' })).toStrictEqual([]);
+      // Only segments are found by text alone
+      expect(search({ text: 'a.mp4' })).toStrictEqual([[pathA, 0], [pathA, 1]]);
+    });
+
+    test('rename in all files', async () => {
+      const { a, b } = await setup();
+      library.addMediaTags(a.id, ['japan']);
+      library.addMediaTags(b.id, ['japan', 'nippon']);
+      // No project files need to be changed
+      expect(library.renameTag({ oldName: 'japan', newName: 'Japan' })).toStrictEqual({ numSegments: 0, media: [] });
+      expect(library.getMediaTags(a.id)).toStrictEqual(['Japan']);
+
+      library.renameTag({ oldName: 'japan', newName: 'nippon' });
+      expect(library.getMediaTags(a.id)).toStrictEqual(['nippon']);
+      expect(library.getMediaTags(b.id)).toStrictEqual(['nippon']);
+    });
+
+    test('rename in one file', async () => {
+      const { a, b } = await setup();
+      library.addMediaTags(a.id, ['japan']);
+      library.addMediaTags(b.id, ['japan']);
+      library.renameTag({ oldName: 'japan', newName: 'JAPAN', mediaId: a.id });
+      expect(library.getMediaTags(a.id)).toStrictEqual(['japan']);
+      library.renameTag({ oldName: 'japan', newName: 'tokyo', mediaId: a.id });
+      expect(library.getMediaTags(a.id)).toStrictEqual(['tokyo']);
+      expect(library.getMediaTags(b.id)).toStrictEqual(['japan']);
+      // Doesn't add the new tag to files that didn't have the old one
+      library.renameTag({ oldName: 'goal', newName: 'score', mediaId: a.id });
+      expect(library.getMediaTags(a.id)).toStrictEqual(['tokyo']);
+    });
+
+    test('a database from before them is upgraded', async () => {
+      const { pathA } = await setup();
+      const dbPath = join(dir, 'library.sqlite');
+      createMediaLibrary(dbPath).close();
+      const db = new DatabaseSync(dbPath);
+      db.exec('DROP TABLE media_tags; PRAGMA user_version = 2');
+      db.close();
+
+      const fileLibrary = createMediaLibrary(dbPath);
+      try {
+        const { media } = await fileLibrary.resolveMedia(pathA);
+        fileLibrary.addMediaTags(media.id, ['japan']);
+        expect(fileLibrary.getMediaTags(media.id)).toStrictEqual(['japan']);
+      } finally {
+        fileLibrary.close();
+      }
+    });
+  });
+
   test('a database from before tag categories is upgraded', async () => {
     const { pathA } = await setup();
     const dbPath = join(dir, 'library.sqlite');
@@ -230,7 +326,7 @@ describe('segments, tags and search', () => {
 
     // Make it like version 1
     const db = new DatabaseSync(dbPath);
-    db.exec('PRAGMA foreign_keys = OFF; ALTER TABLE tags DROP COLUMN category_id; DROP TABLE tag_categories; PRAGMA user_version = 1');
+    db.exec('PRAGMA foreign_keys = OFF; ALTER TABLE tags DROP COLUMN category_id; DROP TABLE tag_categories; DROP TABLE media_tags; PRAGMA user_version = 1');
     db.close();
 
     fileLibrary = createMediaLibrary(dbPath);

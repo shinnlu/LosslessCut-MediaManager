@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useDebounce } from 'use-debounce';
 import pMap from 'p-map';
 import prettyBytes from 'pretty-bytes';
-import { FaChevronDown, FaChevronRight, FaFileVideo, FaFile, FaFolder, FaFolderOpen, FaCog, FaTimes, FaSearch, FaPlay, FaExclamationTriangle } from 'react-icons/fa';
+import { FaChevronDown, FaChevronRight, FaFileVideo, FaFile, FaFolder, FaFolderOpen, FaCog, FaTimes, FaSearch, FaPlay, FaPlus, FaExclamationTriangle } from 'react-icons/fa';
 import { AiOutlineMergeCells } from 'react-icons/ai';
 
 import styles from './MediaManager.module.css';
@@ -25,6 +25,7 @@ import { isMediaFile, listFilesRecursively } from '../util/scanUnsupported';
 import { createSegment } from '../segments';
 import type { LibrarySegment, MediaSummary, SearchResult, TagSearchMode } from '../../../main/mediaLibrary';
 import { getSimpleTags, groupTagsByCategory, isSameSimpleTag, renameSimpleTag } from '../../../common/simpleTags';
+import useMediaTags from '../hooks/useMediaTags';
 import useTagCategories from '../hooks/useTagCategories';
 import { popupNativeMenu } from '../hooks/useNativeMenu';
 import { dangerColor, warningColor } from '../colors';
@@ -41,8 +42,26 @@ const isInsideDir = (dir: string, path: string) => {
 
 const formatTime = (seconds: number) => formatDuration({ seconds, shorten: true, showFraction: false });
 
-function TagChips({ tags, onContextMenu }: { tags: string[], onContextMenu: (tag: string) => void }) {
-  return <>{tags.map((tag) => <span key={tag} className={styles['chip']} onContextMenu={() => onContextMenu(tag)}>#{tag}</span>)}</>;
+// mediaTags: tags of the whole file, shown before the tags of segments
+function TagChips({ tags, mediaTags, onContextMenu }: { tags: string[], mediaTags?: string[] | undefined, onContextMenu: (tag: string, isMediaTag: boolean) => void }) {
+  const { t } = useTranslation();
+
+  const renderChip = (tag: string, isMediaTag: boolean) => (
+    <span
+      key={`${isMediaTag}:${tag}`}
+      className={styles[isMediaTag ? 'mediaChip' : 'chip']}
+      title={isMediaTag ? t('Tag of the whole video') : undefined}
+      onContextMenu={(e) => {
+        // The file that the tag is shown in has its own menu
+        e.stopPropagation();
+        onContextMenu(tag, isMediaTag);
+      }}
+    >
+      #{tag}
+    </span>
+  );
+
+  return <>{mediaTags?.map((tag) => renderChip(tag, true))}{tags.map((tag) => renderChip(tag, false))}</>;
 }
 
 function DirTreeNode({ path, name, depth, currentDir, onNavigate }: {
@@ -131,16 +150,19 @@ function Preview({ path, start, end }: { path: string, start: number, end: numbe
   );
 }
 
-export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, onRenameTag, onManageCategories, onCategoriesChanged, libraryVersion, categoriesVersion }: {
+export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, onRenameTag, onAddMediaTags, onRemoveMediaTag, onManageCategories, onCategoriesChanged, libraryVersion, categoriesVersion }: {
   onOpenMedia: (a: { path: string, segmentIndex?: number | undefined }) => Promise<void>,
   onClose: () => void,
   onMergeSegments: (results: SearchResult[]) => Promise<void>,
-  // Changes when segments have been saved to the library from the editor
+  // Changes when segments have been saved to the library from the editor, or when tags have been changed
   libraryVersion: number,
   // Changes when the tag categories have been changed
   categoriesVersion: number,
   // Asks for a new name, and renames the tag in all files, or only in one file. Returns the names if it was renamed
   onRenameTag: (a: { name: string, mediaId?: number | undefined }) => Promise<{ oldName: string, newName: string } | undefined>,
+  // Asks for tags, and adds them to the whole file
+  onAddMediaTags: (mediaId: number) => Promise<void>,
+  onRemoveMediaTag: (mediaId: number, name: string) => Promise<void>,
   onManageCategories: () => void,
   onCategoriesChanged: () => void,
 }) {
@@ -316,6 +338,10 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
   }, [libraryVersion, selectedFileMediaId, selectedFilePath]);
   const selectedFileSegments = loadedFileSegments != null && loadedFileSegments.path === selectedFilePath ? loadedFileSegments.segments : undefined;
 
+  // Tags of the whole file that is shown in the preview panel
+  const previewMediaId = selection?.type === 'result' ? selection.result.mediaId : selectedFileMediaId;
+  const previewMediaTags = useMediaTags({ mediaId: previewMediaId, version: libraryVersion });
+
   const navigate = useCallback((dir: string) => {
     setCurrentDir(dir);
     setSelection(undefined);
@@ -338,13 +364,26 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
   }, [onRenameTag]);
 
   // mediaId: the file that the tag was clicked in, if any
-  const showTagMenu = useCallback((name: string, mediaId?: number) => popupNativeMenu([
+  const showTagMenu = useCallback((name: string, mediaId?: number, isMediaTag?: boolean) => popupNativeMenu([
+    ...(mediaId != null && isMediaTag ? [{ label: t('Remove from the whole video'), click: () => { onRemoveMediaTag(mediaId, name); } }, { type: 'separator' as const }] : []),
     getCategoryMenuItem(name),
     { label: t('Manage categories...'), click: onManageCategories },
     { type: 'separator' },
     ...(mediaId != null ? [{ label: t('Rename in this video...'), click: () => { renameTag(name, mediaId); } }] : []),
     { label: t('Rename in all videos...'), click: () => { renameTag(name); } },
-  ]), [getCategoryMenuItem, onManageCategories, renameTag, t]);
+  ]), [getCategoryMenuItem, onManageCategories, onRemoveMediaTag, renameTag, t]);
+
+  // Files can't be tagged until they have been added to the library.
+  // Don't add them here: the indexing only imports the project file of files that it adds itself
+  const showFileMenu = useCallback((summary: MediaSummary | undefined) => popupNativeMenu([
+    { label: t('Add tags to the whole video...'), enabled: summary != null, click: () => { if (summary != null) onAddMediaTags(summary.mediaId); } },
+    {
+      label: t('Remove from the whole video'),
+      enabled: summary != null && summary.mediaTags.length > 0,
+      // & would be shown as a mnemonic
+      submenu: (summary?.mediaTags ?? []).map((name) => ({ label: `#${name.replaceAll('&', '&&')}`, click: () => { if (summary != null) onRemoveMediaTag(summary.mediaId, name); } })),
+    },
+  ]), [onAddMediaTags, onRemoveMediaTag, t]);
 
   const clearSearch = useCallback(() => {
     setSearchTags([]);
@@ -380,7 +419,7 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
     }
   }, [listing, refreshSummaries, relocateAbortController, rootDir, t]);
 
-  const resultKey = (result: SearchResult) => `${result.mediaId}:${result.segmentIndex}`;
+  const resultKey = (result: SearchResult) => `${result.mediaId}:${result.segmentIndex ?? 'file'}`;
   const checkedResultList = useMemo(() => (searchResults ?? []).filter((result) => checkedResults.has(resultKey(result))), [checkedResults, searchResults]);
   const numMissingResults = useMemo(() => (searchResults ?? []).filter((result) => result.missing).length, [searchResults]);
 
@@ -424,6 +463,24 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
 
   const searchModeLabels: Record<TagSearchMode, string> = { all: t('All tags'), any: t('Any tag') };
 
+  const getResultName = (result: SearchResult) => {
+    if (result.segmentIndex == null) return t('Whole video');
+    return result.name || <span className={styles['muted']}>{t('Segment {{index}}', { index: result.segmentIndex + 1 })}</span>;
+  };
+
+  const getOpenLabel = (result: SearchResult) => {
+    if (result.segmentIndex == null) return t('Open');
+    return t('Open and jump to segment');
+  };
+
+  const mediaTagsContent = previewMediaId != null && (
+    <div style={{ margin: '.5em 0' }}>
+      <span className={styles['muted']}>{t('Video tags')}: </span>
+      <TagChips tags={[]} mediaTags={previewMediaTags} onContextMenu={(tag, isMediaTag) => showTagMenu(tag, previewMediaId, isMediaTag)} />
+      <FaPlus role="button" className={styles['tagBarButton']} style={{ verticalAlign: 'middle' }} onClick={() => onAddMediaTags(previewMediaId)} title={t('Add tags to the whole video')} />
+    </div>
+  );
+
   let previewContent: ReactNode;
   if (selection?.type === 'result') {
     const { result } = selection;
@@ -437,10 +494,11 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
         <div style={{ padding: '.5em', overflow: 'auto' }}>
           <div style={{ fontWeight: 'bold', wordBreak: 'break-all' }}>{result.mediaPath != null ? basename(result.mediaPath) : '?'}</div>
           <div className={styles['muted']} style={{ wordBreak: 'break-all', fontSize: '.85em' }}>{result.mediaPath != null ? dirname(result.mediaPath) : ''}</div>
-          <div style={{ marginTop: '.5em' }}>{result.name || <span className={styles['muted']}>{t('Segment {{index}}', { index: result.segmentIndex + 1 })}</span>}</div>
-          <div>{formatTime(result.start)}{result.end != null && ` – ${formatTime(result.end)}`}</div>
+          {mediaTagsContent}
+          <div style={{ marginTop: '.5em' }}>{getResultName(result)}</div>
+          {result.segmentIndex != null && <div>{formatTime(result.start)}{result.end != null && ` – ${formatTime(result.end)}`}</div>}
           <div style={{ marginTop: '.3em' }}><TagChips tags={result.tags} onContextMenu={(tag) => showTagMenu(tag, result.mediaId)} /></div>
-          <Button style={{ marginTop: '1em', padding: '.3em 1em' }} disabled={result.missing} onClick={() => openResult(result)}><FaPlay style={{ fontSize: '.8em' }} /> {t('Open and jump to segment')}</Button>
+          <Button style={{ marginTop: '1em', padding: '.3em 1em' }} disabled={result.missing} onClick={() => openResult(result)}><FaPlay style={{ fontSize: '.8em' }} /> {getOpenLabel(result)}</Button>
         </div>
       </>
     );
@@ -452,6 +510,7 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
         <div style={{ padding: '.5em', overflow: 'auto', flexGrow: 1 }}>
           <div style={{ fontWeight: 'bold', wordBreak: 'break-all' }}>{basename(path)}</div>
           <Button style={{ margin: '.5em 0', padding: '.3em 1em' }} onClick={() => onOpenMedia({ path })}><FaPlay style={{ fontSize: '.8em' }} /> {t('Open')}</Button>
+          {mediaTagsContent}
           {selectedFileSegments != null && selectedFileSegments.length > 0 && (
             <table className={styles['table']}>
               <tbody>
@@ -511,7 +570,7 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
       <div className={styles['tagBar']}>
         <span className={styles['muted']}>{t('Tags')}:</span>
         <FaCog role="button" className={styles['tagBarButton']} onClick={onManageCategories} title={t('Manage categories...')} />
-        {libraryTags.length === 0 && <span className={styles['muted']}>{t('No tags yet. Add tags to segments with "Add tags to selected segments" (in the segment list menu or with a keyboard shortcut).')}</span>}
+        {libraryTags.length === 0 && <span className={styles['muted']}>{t('No tags yet. Right click a video to add tags to it, or add tags to segments with "Add tags to selected segments" (in the segment list menu or with a keyboard shortcut).')}</span>}
         {tagGroups.map(({ category, tags }) => (
           <div key={category?.id ?? 'uncategorized'} className={styles['tagGroup']}>
             {categories.length > 0 && <span className={styles['muted']}>{category?.name ?? t('Uncategorized')}</span>}
@@ -582,9 +641,9 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
                               {result.missing && <FaExclamationTriangle title={t('Missing file')} style={{ marginRight: '.3em' }} />}
                               {result.mediaPath != null ? basename(result.mediaPath) : '?'}
                             </td>
-                            <td>{result.name || <span className={styles['muted']}>{result.segmentIndex + 1}</span>}</td>
-                            <td style={{ whiteSpace: 'nowrap' }}>{formatTime(result.start)}{result.end != null && ` – ${formatTime(result.end)}`}</td>
-                            <td><TagChips tags={result.tags} onContextMenu={(tag) => showTagMenu(tag, result.mediaId)} /></td>
+                            <td>{getResultName(result)}</td>
+                            <td style={{ whiteSpace: 'nowrap' }}>{result.segmentIndex != null && formatTime(result.start)}{result.end != null && ` – ${formatTime(result.end)}`}</td>
+                            <td><TagChips tags={result.tags} mediaTags={result.mediaTags} onContextMenu={(tag, isMediaTag) => showTagMenu(tag, result.mediaId, isMediaTag)} /></td>
                           </tr>
                         );
                       })}
@@ -651,7 +710,8 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
                               setPreviewSegment(undefined);
                             }}
                             onDoubleClick={() => file.isMedia && onOpenMedia({ path: file.path })}
-                            title={file.isMedia ? t('Double click to open') : undefined}
+                            onContextMenu={() => { if (file.isMedia) showFileMenu(summary); }}
+                            title={file.isMedia ? t('Double click to open. Right click to add tags') : undefined}
                             style={file.isMedia ? undefined : { opacity: 0.5 }}
                           >
                             <td style={{ wordBreak: 'break-all' }}>
@@ -660,7 +720,7 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
                             </td>
                             <td style={{ whiteSpace: 'nowrap' }}>{prettyBytes(file.size, { maximumFractionDigits: 1 })}</td>
                             <td>{summary != null && summary.segmentCount > 0 ? summary.segmentCount : ''}</td>
-                            <td><TagChips tags={summary?.tags ?? []} onContextMenu={(tag) => showTagMenu(tag, summary?.mediaId)} /></td>
+                            <td><TagChips tags={summary?.tags ?? []} mediaTags={summary?.mediaTags} onContextMenu={(tag, isMediaTag) => showTagMenu(tag, summary?.mediaId, isMediaTag)} /></td>
                           </tr>
                         );
                       })}
