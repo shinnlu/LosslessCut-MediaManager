@@ -17,6 +17,8 @@ import { dangerColor, primaryColor, warningColor } from '../colors';
 import getSwal from '../swal';
 import isDev from '../isDev';
 import mainApi from '../mainApi';
+import { groupTagsByCategory, parseSimpleTagsInput } from '../../../common/simpleTags';
+import type { LibraryTag, TagCategory } from '../../../main/mediaLibrary';
 
 const { lstat, stat } = window.require('node:fs/promises');
 const remote = window.require('@electron/remote');
@@ -549,13 +551,19 @@ export async function labelSegmentDialog({ currentName, maxLength }: { currentNa
 }
 
 // Asks for simple tags (e.g. "goal, funny") to add to segments. `existingTags` are shown as a hint
-export async function addSimpleTagsDialog({ existingTags }: { existingTags: string[] }) {
+export async function addSimpleTagsDialog({ existingTags, categories }: { existingTags: LibraryTag[], categories: TagCategory[] }) {
   let footer: HTMLElement | undefined;
   if (existingTags.length > 0) {
     // textContent, because tags are user input and must not be treated as HTML
     footer = document.createElement('div');
     footer.style.color = 'var(--gray-11)';
-    footer.textContent = `${i18n.t('Existing tags')}: ${existingTags.slice(0, 50).map((tag) => `#${tag}`).join(' ')}`;
+    footer.style.whiteSpace = 'pre-wrap';
+    footer.style.maxHeight = '12em';
+    footer.style.overflowY = 'auto';
+    const formatTags = (tags: LibraryTag[]) => tags.slice(0, 50).map(({ name }) => `#${name}`).join(' ');
+    footer.textContent = categories.length > 0
+      ? groupTagsByCategory(existingTags, categories).map(({ category, tags }) => `${category?.name ?? i18n.t('Uncategorized')}: ${formatTags(tags)}`).join('\n')
+      : `${i18n.t('Existing tags')}: ${formatTags(existingTags)}`;
   }
   const { value } = await getSwal().Swal.fire<string>({
     showCancelButton: true,
@@ -565,6 +573,32 @@ export async function addSimpleTagsDialog({ existingTags }: { existingTags: stri
     ...(footer != null && { footer }),
   });
   return value;
+}
+
+// Asks for the new name of a simple tag. Returns undefined if canceled or unchanged
+export async function renameTagDialog({ name, allFiles }: { name: string, allFiles: boolean }) {
+  const titles = { allFiles: i18n.t('Rename #{{name}} in all videos', { name }), oneFile: i18n.t('Rename #{{name}} in this video', { name }) };
+  const { value } = await getSwal().Swal.fire<string>({
+    showCancelButton: true,
+    // titleText and not title, because tags are user input and must not be treated as HTML
+    titleText: titles[allFiles ? 'allFiles' : 'oneFile'],
+    input: 'text',
+    inputValue: name,
+    inputValidator: (v: string) => (parseSimpleTagsInput(v).length !== 1 ? i18n.t('Enter one tag, without spaces or commas') : null),
+  });
+  if (value == null) return undefined;
+  const [newName] = parseSimpleTagsInput(value);
+  return newName === name ? undefined : newName;
+}
+
+export async function newTagCategoryDialog() {
+  const { value } = await getSwal().Swal.fire<string>({
+    showCancelButton: true,
+    title: i18n.t('New category'),
+    input: 'text',
+    inputValidator: (v: string) => (v.trim() === '' ? i18n.t('Enter a name') : null),
+  });
+  return value?.trim();
 }
 
 export async function selectSegmentsByLabelDialog(currentName?: string | undefined) {

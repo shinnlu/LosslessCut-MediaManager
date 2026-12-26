@@ -36,3 +36,33 @@ export function removeSimpleTag(tags: Tags | undefined, name: string): Tags {
   const { [`${simpleTagPrefix}${name}`]: _removed, ...rest } = tags ?? {};
   return rest;
 }
+
+export const isSameSimpleTag = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+// Renames a simple tag, keeping the order of the tags. If the new tag also exists, the two become one.
+// Names are compared case-insensitively, like in the media library. Returns the same object if nothing changed.
+export function renameSimpleTag<T extends Record<string, unknown>>(tags: T, oldName: string, newName: string): T {
+  const newKey = `${simpleTagPrefix}${newName}`;
+  const isOldKey = (key: string) => isSimpleTagKey(key) && isSameSimpleTag(key.slice(simpleTagPrefix.length), oldName);
+  const keys = Object.keys(tags);
+  if (keys.every((key) => !isOldKey(key) || key === newKey)) return tags;
+
+  // If both exist, the value of the new tag is kept
+  const newTags: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(tags)) {
+    if (!isOldKey(key)) newTags[key] = value;
+    else if (key === newKey || !(newKey in newTags)) newTags[newKey] = newKey in tags ? tags[newKey] : value;
+  }
+  return newTags as T;
+}
+
+// Groups tags by their category, in the order of the categories, with the uncategorized tags last.
+// The order of the tags is kept, and categories without tags are left out.
+export function groupTagsByCategory<T extends { categoryId?: number | undefined }, C extends { id: number }>(tags: T[], categories: C[]) {
+  const categoryIds = new Set(categories.map(({ id }) => id));
+  const groups: { category: C | undefined, tags: T[] }[] = [
+    ...categories.map((category) => ({ category, tags: tags.filter((tag) => tag.categoryId === category.id) })),
+    { category: undefined, tags: tags.filter((tag) => tag.categoryId == null || !categoryIds.has(tag.categoryId)) },
+  ];
+  return groups.filter((group) => group.tags.length > 0);
+}

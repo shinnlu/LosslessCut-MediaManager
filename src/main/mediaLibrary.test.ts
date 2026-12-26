@@ -98,9 +98,9 @@ describe('segments, tags and search', () => {
   test('listTags counts segments, case-insensitively', async () => {
     await setup();
     expect(library.listTags()).toStrictEqual([
-      { name: 'goal', count: 2 },
-      { name: 'funny', count: 1 },
-      { name: 'replay', count: 1 },
+      { name: 'goal', count: 2, categoryId: undefined },
+      { name: 'funny', count: 1, categoryId: undefined },
+      { name: 'replay', count: 1, categoryId: undefined },
     ]);
   });
 
@@ -124,6 +124,124 @@ describe('segments, tags and search', () => {
     const { b } = await setup();
     library.replaceSegments(b.id, []);
     expect(library.listTags().map((t) => t.name)).toStrictEqual(['goal', 'replay']);
+  });
+
+  test('tag categories', async () => {
+    const { a, b } = await setup();
+    const activity = library.createTagCategory(' 活動類 ');
+    const sharing = library.createTagCategory('Sharing');
+    expect(library.createTagCategory('sharing')).toStrictEqual(sharing);
+    expect(library.listTagCategories()).toStrictEqual([{ id: activity.id, name: '活動類' }, sharing]);
+
+    library.reorderTagCategories([sharing.id, activity.id]);
+    library.renameTagCategory(sharing.id, 'Shared');
+    expect(library.listTagCategories().map(({ name }) => name)).toStrictEqual(['Shared', '活動類']);
+    expect(() => library.renameTagCategory(sharing.id, '活動類')).toThrow('UNIQUE');
+
+    const getCategories = () => Object.fromEntries(library.listTags().map(({ name, categoryId }) => [name, categoryId]));
+    library.setTagCategory('GOAL', activity.id);
+    library.setTagCategory('funny', sharing.id);
+    // Not used by any segment yet
+    library.setTagCategory('new', sharing.id);
+    expect(getCategories()).toStrictEqual({ goal: activity.id, funny: sharing.id, new: sharing.id, replay: undefined });
+
+    // Tags with a category are kept when they are no longer used
+    library.replaceSegments(a.id, []);
+    library.replaceSegments(b.id, []);
+    expect(library.listTags().map(({ name, count }) => [name, count])).toStrictEqual([['funny', 0], ['goal', 0], ['new', 0]]);
+
+    library.setTagCategory('new', null);
+    library.deleteTagCategory(activity.id);
+    expect(getCategories()).toStrictEqual({ funny: sharing.id });
+  });
+
+  test('deleting a category keeps the tags that are used', async () => {
+    const { a } = await setup();
+    const { id } = library.createTagCategory('x');
+    library.setTagCategory('goal', id);
+    library.deleteTagCategory(id);
+    expect(library.listTags()[0]).toStrictEqual({ name: 'goal', count: 2, categoryId: undefined });
+    expect(library.getSegments(a.id)[1]!.tags).toHaveProperty('#goal');
+  });
+
+  test('renameTag in all files', async () => {
+    const { a, b, pathA, pathB } = await setup();
+    const { id } = library.createTagCategory('x');
+    library.setTagCategory('goal', id);
+
+    await rm(pathB);
+    expect(library.renameTag({ oldName: 'goal', newName: '進球' })).toStrictEqual({
+      numSegments: 2,
+      media: [{ mediaId: a.id, path: pathA, missing: false }, { mediaId: b.id, path: pathB, missing: true }],
+    });
+    expect(library.getSegments(a.id)[1]!.tags).toStrictEqual({ '#進球': '', '#replay': '', group: 'x' });
+    expect(library.getSegments(b.id)[0]!.tags).toStrictEqual({ '#進球': '' });
+    expect(library.listTags()[0]).toStrictEqual({ name: '進球', count: 2, categoryId: id });
+    expect(library.searchSegments({ tags: ['goal'] })).toStrictEqual([]);
+    expect(library.searchSegments({ tags: ['進球'] })).toHaveLength(2);
+
+    expect(library.renameTag({ oldName: 'unknown', newName: 'y' })).toStrictEqual({ numSegments: 0, media: [] });
+    expect(() => library.renameTag({ oldName: '進球', newName: 'a b' })).toThrow('Invalid tag name');
+  });
+
+  test('renameTag to a tag that exists merges them', async () => {
+    const { a } = await setup();
+    const { id } = library.createTagCategory('x');
+    library.setTagCategory('goal', id);
+    library.renameTag({ oldName: 'goal', newName: 'replay' });
+    expect(library.getSegments(a.id)[1]!.tags).toStrictEqual({ '#replay': '', group: 'x' });
+    // The category of the old tag is used if the other one has none
+    expect(library.listTags()).toStrictEqual([
+      { name: 'replay', count: 2, categoryId: id },
+      { name: 'funny', count: 1, categoryId: undefined },
+    ]);
+
+    const { id: id2 } = library.createTagCategory('y');
+    library.setTagCategory('funny', id2);
+    library.renameTag({ oldName: 'replay', newName: 'funny' });
+    expect(library.listTags()).toStrictEqual([{ name: 'funny', count: 3, categoryId: id2 }]);
+  });
+
+  test('renameTag can change only the case', async () => {
+    const { b } = await setup();
+    library.renameTag({ oldName: 'goal', newName: 'GOAL' });
+    expect(library.getSegments(b.id)[0]!.tags).toStrictEqual({ '#GOAL': '' });
+    expect(library.listTags()[0]).toMatchObject({ name: 'GOAL', count: 2 });
+  });
+
+  test('renameTag in one file', async () => {
+    const { a, b, pathB } = await setup();
+    const { id } = library.createTagCategory('x');
+    library.setTagCategory('goal', id);
+    expect(library.renameTag({ oldName: 'goal', newName: 'score', mediaId: b.id }).media.map(({ path }) => path)).toStrictEqual([pathB]);
+    expect(library.getSegments(a.id)[1]!.tags).toHaveProperty('#goal');
+    expect(library.getSegments(b.id)[0]!.tags).toStrictEqual({ '#score': '' });
+    expect(library.listTags().find(({ name }) => name === 'goal')).toStrictEqual({ name: 'goal', count: 1, categoryId: id });
+    expect(library.listTags().find(({ name }) => name === 'score')).toStrictEqual({ name: 'score', count: 1, categoryId: undefined });
+  });
+
+  test('a database from before tag categories is upgraded', async () => {
+    const { pathA } = await setup();
+    const dbPath = join(dir, 'library.sqlite');
+    let fileLibrary = createMediaLibrary(dbPath);
+    const { media } = await fileLibrary.resolveMedia(pathA);
+    fileLibrary.replaceSegments(media.id, [{ start: 0, end: 1, name: '', tags: { '#goal': '' } }]);
+    fileLibrary.close();
+
+    // Make it like version 1
+    const db = new DatabaseSync(dbPath);
+    db.exec('PRAGMA foreign_keys = OFF; ALTER TABLE tags DROP COLUMN category_id; DROP TABLE tag_categories; PRAGMA user_version = 1');
+    db.close();
+
+    fileLibrary = createMediaLibrary(dbPath);
+    try {
+      expect(fileLibrary.listTags()).toStrictEqual([{ name: 'goal', count: 1, categoryId: undefined }]);
+      const { id } = fileLibrary.createTagCategory('x');
+      fileLibrary.setTagCategory('goal', id);
+      expect(fileLibrary.listTags()[0]!.categoryId).toBe(id);
+    } finally {
+      fileLibrary.close();
+    }
   });
 
   test('getMediaSummaries', async () => {
@@ -208,7 +326,7 @@ describe('rootDir', () => {
       const media = rootLibrary.getMediaByPath(insidePath);
       expect(media?.path).toBe(insidePath);
       expect(rootLibrary.getSegments(media!.id)).toStrictEqual([{ start: 1, end: 2, name: 'Goal', tags: { '#goal': '' } }]);
-      expect(rootLibrary.listTags()).toStrictEqual([{ name: 'goal', count: 1 }]);
+      expect(rootLibrary.listTags()).toStrictEqual([{ name: 'goal', count: 1, categoryId: undefined }]);
       expect(rootLibrary.getMediaByPath(outsidePath)).toBeUndefined();
       // Importing again doesn't duplicate anything
       expect(rootLibrary.importFromLibrary(oldDbPath)).toBe(0);

@@ -19,13 +19,16 @@ App.tsx  (開檔、關檔、合併、切換畫面)                              
 
 | 檔案 | 用途 |
 |---|---|
-| `src/main/mediaLibrary.ts`（+test） | 資料庫：media／segments／tags／segment_tags 四張表，schema 版本記在 `PRAGMA user_version`。路徑存成相對於開啟目錄的路徑，並從舊的單一資料庫匯入（`importFromLibrary`） |
+| `src/main/mediaLibrary.ts`（+test） | 資料庫：media／segments／tags／segment_tags／tag_categories 五張表，schema 版本記在 `PRAGMA user_version`。路徑存成相對於開啟目錄的路徑，並從舊的單一資料庫匯入（`importFromLibrary`） |
 | `src/main/fingerprint.ts`（+test） | 快速指紋：`大小:CRC32(開頭、中間、結尾各 1MB)` |
 | `src/common/simpleTags.ts`（+test） | 簡單標籤：片段 tags 裡 key 為 `#名稱`、value 為 `''` 的項目。.llc 格式不用改 |
 | `src/renderer/src/mediaManager/MediaManager.tsx`（+css） | 媒體管理畫面：目錄樹、檔案清單、標籤搜尋、預覽、合併 |
 | `src/renderer/src/mediaManager/librarySave.ts`（+test） | 什麼時候要把編輯器的片段寫進資料庫（純函式，有測試） |
 | `src/renderer/src/mediaManager/mergeSegments.ts`（+test） | 合併片段時的 ffmpeg 參數、章節、格式相容檢查 |
-| `src/renderer/src/components/SegmentTagsPanel.tsx` | 「待匯出的段落」右邊的標籤框 |
+| `src/renderer/src/mediaManager/renameTag.ts`（+test） | 改 .llc 內容裡的標籤名稱（純函式）。實際讀寫在 `edlStore.ts` 的 `renameTagInLlcProject` |
+| `src/renderer/src/components/SegmentTagsPanel.tsx` | 「待匯出的段落」右邊的標籤框，依分類分組 |
+| `src/renderer/src/components/TagCategoriesDialog.tsx` | 「標籤分類」對話框：新增、改名、刪除、排序 |
+| `src/renderer/src/hooks/useTagCategories.ts` | 讀取標籤和分類，以及右鍵選單的「分類」子選單。標籤框、媒體管理、分類對話框共用 |
 | `src/renderer/src/util/mediaLibrary.ts` | 讀取資料夾內容（一層） |
 
 ### 資料庫位置
@@ -33,6 +36,12 @@ App.tsx  (開檔、關檔、合併、切換畫面)                              
 - 位置是 `<開啟目錄>/.losslesscut/media-library.sqlite`，在 Windows 上會設成隱藏資料夾。每個開啟目錄各有一個資料庫。
 - `src/main/index.ts` 的 `getMediaLibrary()` 會讀 config 的 `mediaManagerLastDir`。換目錄時，會關掉舊的資料庫，再開新的。
 - 第一次在某個目錄建立資料庫時，會把舊版放在設定資料夾的 `media-library.sqlite`（`configStore.getConfigDir()`）中，屬於這個目錄的資料複製過來。
+
+### 標籤分類與改名
+
+- 一個標籤最多屬於一個分類（`tags.category_id`）。沒有片段使用的標籤會自動刪除，但有分類的會保留。
+- 標籤名稱存在兩個地方：資料庫和影片旁的 `-proj.llc`。改名時兩邊都要改，不然從別的方式開檔時，.llc 的舊名稱會存回資料庫。
+- 「在此影片改名」（標籤框）只改編輯器裡的片段，由自動儲存寫入。其他改名走 App.tsx 的 `renameTag`：**先改編輯器裡的片段**，再改資料庫，最後改 .llc。順序反過來的話，延遲中的自動儲存會把舊名稱寫回去。
 
 ## 動到的上游檔案（合併時可能衝突）
 
@@ -46,10 +55,12 @@ App.tsx  (開檔、關檔、合併、切換畫面)                              
 | `src/main/index.ts` | `getMediaLibrary()`、`closeMediaLibrary()`、remoteApi 的 `mediaLibrary*` 函式；`will-quit` 時關閉資料庫 | remoteApi 物件、`app.on('will-quit')` |
 | `src/main/menu.ts` | 選單第一層的「媒體管理」（在「工具」和「說明」之間；macOS 多一層子選單） | 選單陣列的順序 |
 | `src/common/types.ts` | config 的 `mediaManagerLastDir`；鍵盤動作 `toggleMediaManager`、`addSimpleTagToSelectedSegments` | config 的 zod schema、`keyboardActions` 陣列 |
-| `src/renderer/src/hooks/useSegments.tsx` | 標籤相關函式：`addSimpleTagsToSelectedSegments`、`toggleSimpleTagOnSegment`、`addSimpleTagsToSegment`、`addSimpleTagToSelectedSegments`、`removeSimpleTagFromAllSegments` | `safeSetCutSegments` |
+| `src/renderer/src/hooks/useSegments.tsx` | 標籤相關函式：`addSimpleTagsToSelectedSegments`、`toggleSimpleTagOnSegment`、`addSimpleTagsToSegment`、`addSimpleTagToSelectedSegments`、`removeSimpleTagFromAllSegments`、`renameSimpleTagInAllSegments` | `safeSetCutSegments` |
 | `src/renderer/src/SegmentList.tsx` | 簡單標籤顯示成青色 chip；右鍵選單「Add tags to selected segments」 | 片段 tags 的顯示方式 |
 | `src/renderer/src/TopMenu.tsx` | 「媒體管理」按鈕（只在開啟檔案時顯示） | — |
-| `src/renderer/src/dialogs/index.tsx` | `addSimpleTagsDialog` | swal |
+| `src/renderer/src/dialogs/index.tsx` | `addSimpleTagsDialog`、`renameTagDialog`、`newTagCategoryDialog` | swal |
+| `src/renderer/src/edlStore.ts` | `renameTagInLlcProject` | .llc 是 JSON5，標籤在 `cutSegments[].tags` |
+| `src/renderer/src/hooks/useNativeMenu.ts` | `popupNativeMenu`（開啟時才建立選單） | — |
 | `src/renderer/src/components/KeyboardShortcuts.tsx` | 兩個鍵盤動作的說明 | — |
 | `src/renderer/src/hooks/useKeyboard.ts` | `getKeyboardAction` 的型別可回傳 `undefined` | — |
 | `src/renderer/src/util/scanUnsupported.ts` | 匯出 `isMediaFile` | — |
@@ -65,6 +76,7 @@ App.tsx  (開檔、關檔、合併、切換畫面)                              
 - `openFromMediaManager`：依序呼叫 `resolveMedia`、取得片段、`loadMedia`，再跳到指定片段（`pendingSegmentJumpRef`）。
 - `closeFileWithConfirm`：回傳是否真的關閉了。從媒體管理開的檔案關閉後，會回到媒體管理。
 - `toggleMediaManager`：有開啟檔案時，先關檔（含關閉確認），再顯示媒體管理。按鈕、選單、快捷鍵都走這個函式。
+- `renameTag`：標籤改名（見上方「標籤分類與改名」）。`tagCategoriesVersion` 在分類變更後加 1。
 - `mergeLibrarySegments`：先切出各片段，再用 `concatFiles` 接起來並加上章節。
 - 畫面：`<MediaManager>`（蓋在最上層），以及 SegmentList 後面的 `<SegmentTagsPanel>`。
 
@@ -79,4 +91,6 @@ App.tsx  (開檔、關檔、合併、切換畫面)                              
    - 雙擊影片進入編輯畫面，點標籤框加一個標籤後，**馬上**按上方「媒體管理」按鈕。回到清單時，該檔案和標籤列的數字都要更新。
    - 用標籤搜尋，再雙擊結果，要能開檔並跳到該片段。
    - 勾選兩個片段合併，輸出檔要能播放，而且有章節。
+   - 右鍵標籤設定分類，標籤框和媒體管理的標籤列都要分組。
+   - 右鍵標籤「在所有影片改名」，再用拖曳開啟另一支有該標籤的影片，不能出現舊名稱。
    - 把一支影片搬到子資料夾後，再進入那個資料夾，片段要還在（靠指紋認回）。

@@ -1,16 +1,16 @@
 import type { KeyboardEvent, MouseEvent } from 'react';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'motion/react';
-import { FaPlus } from 'react-icons/fa';
+import { FaCog, FaPlus } from 'react-icons/fa';
 
-import useContextMenu from '../hooks/useContextMenu';
+import { popupNativeMenu } from '../hooks/useNativeMenu';
+import useTagCategories from '../hooks/useTagCategories';
 import useUserSettings from '../hooks/useUserSettings';
-import mainApi from '../mainApi';
 import TextInput from './TextInput';
 import { controlsBackground, darkModeTransition } from '../colors';
 import type { ContextMenuTemplate, StateSegment } from '../types';
-import { getSimpleTags, parseSimpleTagsInput } from '../../../common/simpleTags';
+import { getSimpleTags, groupTagsByCategory, parseSimpleTagsInput } from '../../../common/simpleTags';
 
 export const segmentTagsPanelWidth = 150;
 
@@ -21,7 +21,7 @@ const blurAfter = (fn: () => void) => (e: MouseEvent<HTMLButtonElement>) => {
   e.currentTarget.blur();
 };
 
-function TagChip({ name, count, active, disabled, onToggle, onAddToSelected, onRemoveFromAll }: {
+function TagChip({ name, count, active, disabled, onToggle, onAddToSelected, onRemoveFromAll, onRenameInFile, onRenameInAllFiles, onManageCategories, getCategoryMenuItem }: {
   name: string,
   count: number,
   active: boolean,
@@ -29,26 +29,34 @@ function TagChip({ name, count, active, disabled, onToggle, onAddToSelected, onR
   onToggle: () => void,
   onAddToSelected: () => void,
   onRemoveFromAll: () => void,
+  onRenameInFile: () => void,
+  onRenameInAllFiles: () => void,
+  onManageCategories: () => void,
+  getCategoryMenuItem: (name: string) => ContextMenuTemplate[number],
 }) {
   const { t } = useTranslation();
-  const ref = useRef<HTMLButtonElement>(null);
 
   const toggleLabel = active ? 'remove' : 'add';
   const toggleLabels = useMemo(() => ({ add: t('Add to current segment'), remove: t('Remove from current segment') }), [t]);
   const toggleTitles = useMemo(() => ({ add: t('Click to add to the current segment. Right click for more'), remove: t('Click to remove from the current segment. Right click for more') }), [t]);
 
-  const contextMenuTemplate = useMemo<ContextMenuTemplate>(() => [
+  const onContextMenu = () => popupNativeMenu([
     { label: toggleLabels[toggleLabel], click: onToggle, enabled: !disabled },
     { label: t('Add to all selected segments'), click: onAddToSelected },
     { type: 'separator' },
     { label: t('Remove from all segments ({{count}})', { count }), click: onRemoveFromAll, enabled: count > 0 },
-  ], [count, disabled, onAddToSelected, onRemoveFromAll, onToggle, t, toggleLabel, toggleLabels]);
-  useContextMenu(ref, contextMenuTemplate);
+    { type: 'separator' },
+    getCategoryMenuItem(name),
+    { label: t('Manage categories...'), click: onManageCategories },
+    { type: 'separator' },
+    { label: t('Rename in this video...'), click: onRenameInFile, enabled: count > 0 },
+    { label: t('Rename in all videos...'), click: onRenameInAllFiles },
+  ]);
 
   return (
     <button
-      ref={ref}
       type="button"
+      onContextMenu={onContextMenu}
       disabled={disabled}
       onClick={blurAfter(onToggle)}
       title={toggleTitles[toggleLabel]}
@@ -77,30 +85,28 @@ function TagChip({ name, count, active, disabled, onToggle, onAddToSelected, onR
 }
 
 // A list of all tags next to the segment list: click a tag to add it to (or remove it from) the current segment
-export default function SegmentTagsPanel({ cutSegments, currentSegIndex, onToggleTag, onAddTags, onAddTagToSelected, onRemoveTagFromAll }: {
+export default function SegmentTagsPanel({ cutSegments, currentSegIndex, onToggleTag, onAddTags, onAddTagToSelected, onRemoveTagFromAll, onRenameTagInFile, onRenameTagInAllFiles, onManageCategories, tagsVersion, onCategoriesChanged }: {
   cutSegments: StateSegment[],
   currentSegIndex: number,
   onToggleTag: (index: number, name: string) => void,
   onAddTags: (index: number, names: string[]) => void,
   onAddTagToSelected: (name: string) => void,
   onRemoveTagFromAll: (name: string) => void,
+  onRenameTagInFile: (name: string) => void,
+  onRenameTagInAllFiles: (name: string) => void,
+  onManageCategories: () => void,
+  // Changes when the tags or categories of the media library have changed
+  tagsVersion: number,
+  onCategoriesChanged: () => void,
 }) {
   const { t } = useTranslation();
   const { springAnimation } = useUserSettings();
   const datalistId = useId();
 
-  const [libraryTags, setLibraryTags] = useState<string[]>([]);
   const [newTagsInput, setNewTagsInput] = useState('');
 
   // Tags of all files in the media library
-  useEffect(() => {
-    let canceled = false;
-    (async () => {
-      const tags = await mainApi.mediaLibraryListTags();
-      if (!canceled) setLibraryTags(tags.map(({ name }) => name));
-    })().catch((err: unknown) => console.error('Failed to list tags', err));
-    return () => { canceled = true; };
-  }, []);
+  const { libraryTags, categories, getCategoryId, getCategoryMenuItem } = useTagCategories({ version: tagsVersion, onChanged: onCategoriesChanged });
 
   const currentSegment = cutSegments[currentSegIndex];
   const currentSegmentTags = useMemo(() => new Set(getSimpleTags(currentSegment?.tags)), [currentSegment]);
@@ -121,8 +127,10 @@ export default function SegmentTagsPanel({ cutSegments, currentSegIndex, onToggl
       .toSorted(([nameA, countA], [nameB, countB]) => countB - countA || nameA.localeCompare(nameB))
       .map(([name]) => name);
     const known = new Set(fileTags.map((tag) => tag.toLowerCase()));
-    return [...fileTags, ...libraryTags.filter((tag) => !known.has(tag.toLowerCase()))];
+    return [...fileTags, ...libraryTags.map(({ name }) => name).filter((tag) => !known.has(tag.toLowerCase()))];
   }, [countsInFile, libraryTags]);
+
+  const tagGroups = useMemo(() => groupTagsByCategory(allTags.map((name) => ({ name, categoryId: getCategoryId(name) })), categories), [allTags, categories, getCategoryId]);
 
   const noCurrentSegment = currentSegment == null;
 
@@ -154,6 +162,10 @@ export default function SegmentTagsPanel({ cutSegments, currentSegIndex, onToggl
       <div style={{ padding: '.2em .5em', color: 'var(--gray-12)', fontSize: '.8em', minHeight: '1.9em', display: 'flex', alignItems: 'center' }} className="no-user-select">
         {t('Tags')}
         {currentSegment != null && <span style={{ opacity: 0.6, marginLeft: '.4em' }}>({t('Segment {{index}}', { index: currentSegIndex + 1 })})</span>}
+        <span style={{ flexGrow: 1 }} />
+        <button type="button" onClick={blurAfter(onManageCategories)} title={t('Manage categories...')} style={{ flexShrink: 0, cursor: 'pointer', background: 'none', border: 'none', color: 'var(--gray-11)', padding: '0 .2em' }}>
+          <FaCog />
+        </button>
       </div>
 
       <div style={{ display: 'flex', gap: '.2em', padding: '0 .4em .4em .4em' }}>
@@ -177,17 +189,30 @@ export default function SegmentTagsPanel({ cutSegments, currentSegIndex, onToggl
 
       <div style={{ overflowY: 'auto', flexGrow: 1, padding: '0 .4em' }} className="consistent-scrollbar">
         {allTags.length === 0 && <div style={{ fontSize: '.75em', opacity: 0.7 }}>{t('No tags yet. Type a tag above to add it to the current segment.')}</div>}
-        {allTags.map((tag) => (
-          <TagChip
-            key={tag}
-            name={tag}
-            count={countsInFile.get(tag) ?? 0}
-            active={currentSegmentTags.has(tag)}
-            disabled={noCurrentSegment}
-            onToggle={() => onToggleTag(currentSegIndex, tag)}
-            onAddToSelected={() => onAddTagToSelected(tag)}
-            onRemoveFromAll={() => onRemoveTagFromAll(tag)}
-          />
+        {tagGroups.map(({ category, tags }) => (
+          <div key={category?.id ?? 'uncategorized'} style={{ marginBottom: '.4em' }}>
+            {categories.length > 0 && (
+              <div style={{ fontSize: '.75em', opacity: 0.8, margin: '.2em 0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={category?.name} className="no-user-select">
+                {category?.name ?? t('Uncategorized')}
+              </div>
+            )}
+            {tags.map(({ name: tag }) => (
+              <TagChip
+                key={tag}
+                name={tag}
+                count={countsInFile.get(tag) ?? 0}
+                active={currentSegmentTags.has(tag)}
+                disabled={noCurrentSegment}
+                onToggle={() => onToggleTag(currentSegIndex, tag)}
+                onAddToSelected={() => onAddTagToSelected(tag)}
+                onRemoveFromAll={() => onRemoveTagFromAll(tag)}
+                onRenameInFile={() => onRenameTagInFile(tag)}
+                onRenameInAllFiles={() => onRenameTagInAllFiles(tag)}
+                onManageCategories={onManageCategories}
+                getCategoryMenuItem={getCategoryMenuItem}
+              />
+            ))}
+          </div>
         ))}
       </div>
     </motion.div>

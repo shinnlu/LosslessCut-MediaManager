@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 
-import { getSimpleTags } from '../common/simpleTags.js';
+import { getSimpleTags, parseSimpleTagsInput, renameSimpleTag } from '../common/simpleTags.js';
 import { computeFingerprint as defaultComputeFingerprint } from './fingerprint.js';
 
 
@@ -12,7 +12,7 @@ import { computeFingerprint as defaultComputeFingerprint } from './fingerprint.j
 // With a rootDir, the paths of the files inside it are stored relative to it (with / as separator),
 // so that the database still matches the files after the whole folder has been moved (e.g. a drive that got another letter).
 
-const schemaVersion = 1;
+const schemaVersion = 2;
 
 export interface MediaRecord {
   id: number,
@@ -43,7 +43,20 @@ export interface MediaSummary {
 
 export interface LibraryTag {
   name: string,
+  // How many segments have the tag. Tags with a category are kept when no segment has them anymore
   count: number,
+  categoryId: number | undefined,
+}
+
+export interface TagCategory {
+  id: number,
+  name: string,
+}
+
+export interface RenameTagResult {
+  numSegments: number,
+  // The files that had the tag. missing: the file isn't at its stored path anymore
+  media: { mediaId: number, path: string | undefined, missing: boolean }[],
 }
 
 export type TagSearchMode = 'all' | 'any';
@@ -169,6 +182,16 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
           CREATE INDEX segment_tags_tag_id ON segment_tags(tag_id);
         `);
       }
+      if (version < 2) {
+        db.exec(`
+          CREATE TABLE tag_categories (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            ord INTEGER NOT NULL
+          );
+          ALTER TABLE tags ADD COLUMN category_id INTEGER REFERENCES tag_categories(id) ON DELETE SET NULL;
+        `);
+      }
       // PRAGMA doesn't support parameters, and schemaVersion is a constant number
       // eslint-disable-next-line unicorn-js/no-unsafe-sqlite-interpolation
       db.exec(`PRAGMA user_version = ${schemaVersion}`);
@@ -247,20 +270,30 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
     }));
   }
 
+  const getTagRow = (name: string) => db.prepare('SELECT id, name, category_id FROM tags WHERE name = ?').get(name) as { id: number, name: string, category_id: number | null } | undefined;
+
+  // Adds the segment's simple tags to segment_tags. Must be called in a transaction
+  function linkTags(segmentId: number | bigint, tags: Record<string, string> | undefined) {
+    const insertTag = db.prepare('INSERT OR IGNORE INTO tags (name) VALUES (?)');
+    const insertSegmentTag = db.prepare('INSERT OR IGNORE INTO segment_tags (segment_id, tag_id) VALUES (?, ?)');
+    for (const tagName of getSimpleTags(tags)) {
+      insertTag.run(tagName);
+      insertSegmentTag.run(segmentId, getTagRow(tagName)!.id);
+    }
+  }
+
+  // Tags with a category are kept, so that they can still be chosen
+  function removeUnusedTags() {
+    db.exec('DELETE FROM tags WHERE category_id IS NULL AND id NOT IN (SELECT tag_id FROM segment_tags)');
+  }
+
   // Must be called in a transaction
   function insertSegments(mediaId: number, segments: LibrarySegment[]) {
     const insertSegment = db.prepare('INSERT INTO segments (media_id, ord, start, "end", name, tags_json) VALUES (?, ?, ?, ?, ?, ?)');
-    const insertTag = db.prepare('INSERT OR IGNORE INTO tags (name) VALUES (?)');
-    const getTagId = db.prepare('SELECT id FROM tags WHERE name = ?');
-    const insertSegmentTag = db.prepare('INSERT OR IGNORE INTO segment_tags (segment_id, tag_id) VALUES (?, ?)');
 
     segments.forEach((segment, ord) => {
       const { lastInsertRowid: segmentId } = insertSegment.run(mediaId, ord, segment.start, segment.end ?? null, segment.name, JSON.stringify(segment.tags ?? {}));
-      for (const tagName of getSimpleTags(segment.tags)) {
-        insertTag.run(tagName);
-        const { id: tagId } = getTagId.get(tagName) as { id: number };
-        insertSegmentTag.run(segmentId, tagId);
-      }
+      linkTags(segmentId, segment.tags);
     });
   }
 
@@ -268,7 +301,7 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
     transaction(() => {
       db.prepare('DELETE FROM segments WHERE media_id = ?').run(mediaId);
       insertSegments(mediaId, segments);
-      db.exec('DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM segment_tags)');
+      removeUnusedTags();
     });
   }
 
@@ -294,12 +327,100 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
 
   function listTags(): LibraryTag[] {
     const rows = db.prepare(`
-      SELECT t.name, COUNT(st.segment_id) AS count
-      FROM tags t JOIN segment_tags st ON st.tag_id = t.id
+      SELECT t.name, COUNT(st.segment_id) AS count, t.category_id
+      FROM tags t LEFT JOIN segment_tags st ON st.tag_id = t.id
       GROUP BY t.id
       ORDER BY count DESC, t.name
-    `).all() as unknown as LibraryTag[];
-    return rows.map(({ name, count }) => ({ name, count }));
+    `).all() as { name: string, count: number, category_id: number | null }[];
+    return rows.map(({ name, count, category_id: categoryId }) => ({ name, count, categoryId: categoryId ?? undefined }));
+  }
+
+  function listTagCategories(): TagCategory[] {
+    const rows = db.prepare('SELECT id, name FROM tag_categories ORDER BY ord, id').all() as { id: number, name: string }[];
+    return rows.map(({ id, name }) => ({ id, name }));
+  }
+
+  // Returns the existing category if there is already one with that name
+  function createTagCategory(nameIn: string): TagCategory {
+    const name = nameIn.trim();
+    if (name === '') throw new Error('Category name is empty');
+    db.prepare('INSERT OR IGNORE INTO tag_categories (name, ord) VALUES (?, (SELECT COALESCE(MAX(ord), -1) + 1 FROM tag_categories))').run(name);
+    const row = db.prepare('SELECT id, name FROM tag_categories WHERE name = ?').get(name) as { id: number, name: string };
+    return { id: row.id, name: row.name };
+  }
+
+  // Throws if another category has that name
+  function renameTagCategory(id: number, nameIn: string) {
+    const name = nameIn.trim();
+    if (name === '') throw new Error('Category name is empty');
+    db.prepare('UPDATE tag_categories SET name = ? WHERE id = ?').run(name, id);
+  }
+
+  // The category's tags become uncategorized
+  function deleteTagCategory(id: number) {
+    transaction(() => {
+      db.prepare('DELETE FROM tag_categories WHERE id = ?').run(id);
+      removeUnusedTags();
+    });
+  }
+
+  function reorderTagCategories(ids: number[]) {
+    transaction(() => {
+      const update = db.prepare('UPDATE tag_categories SET ord = ? WHERE id = ?');
+      ids.forEach((id, ord) => update.run(ord, id));
+    });
+  }
+
+  // The tag can be one that hasn't been saved with any segment yet. null: uncategorized
+  function setTagCategory(tagName: string, categoryId: number | null) {
+    transaction(() => {
+      db.prepare('INSERT OR IGNORE INTO tags (name) VALUES (?)').run(tagName);
+      db.prepare('UPDATE tags SET category_id = ? WHERE name = ?').run(categoryId, tagName);
+      removeUnusedTags();
+    });
+  }
+
+  // Renames a tag in all files, or only in one file (mediaId). If there is already a tag with the new name, the two become one.
+  function renameTag({ oldName, newName, mediaId }: { oldName: string, newName: string, mediaId?: number | undefined }): RenameTagResult {
+    const [parsedName, ...rest] = parseSimpleTagsInput(newName);
+    if (parsedName !== newName || rest.length > 0) throw new Error('Invalid tag name');
+
+    return transaction(() => {
+      const oldTag = getTagRow(oldName);
+      if (oldTag == null) return { numSegments: 0, media: [] };
+
+      const segments = db.prepare(`
+        SELECT s.id, s.media_id, s.tags_json
+        FROM segments s JOIN segment_tags st ON st.segment_id = s.id
+        WHERE st.tag_id = :tagId AND (:mediaId IS NULL OR s.media_id = :mediaId)
+      `).all({ tagId: oldTag.id, mediaId: mediaId ?? null }) as { id: number, media_id: number, tags_json: string }[];
+
+      if (mediaId == null) {
+        const newTag = getTagRow(newName);
+        if (newTag == null || newTag.id === oldTag.id) {
+          db.prepare('UPDATE tags SET name = ? WHERE id = ?').run(newName, oldTag.id);
+        } else {
+          db.prepare('UPDATE tags SET category_id = ? WHERE id = ?').run(newTag.category_id ?? oldTag.category_id, newTag.id);
+          // Also removes it from segment_tags
+          db.prepare('DELETE FROM tags WHERE id = ?').run(oldTag.id);
+        }
+      }
+
+      for (const segment of segments) {
+        const tags = renameSimpleTag(JSON.parse(segment.tags_json) as Record<string, string>, oldName, newName);
+        db.prepare('UPDATE segments SET tags_json = ? WHERE id = ?').run(JSON.stringify(tags), segment.id);
+        db.prepare('DELETE FROM segment_tags WHERE segment_id = ?').run(segment.id);
+        linkTags(segment.id, tags);
+      }
+      removeUnusedTags();
+
+      const media = [...new Set(segments.map((segment) => segment.media_id))].map((id) => {
+        const { path: storedPath } = getMediaRowById(id)!;
+        const path = storedPath != null ? fromStoredPath(storedPath) : undefined;
+        return { mediaId: id, path, missing: path == null || !existsSync(path) };
+      });
+      return { numSegments: segments.length, media };
+    });
   }
 
   function searchSegments({ tags = [], mode = 'all', text, limit = 5000 }: SearchQuery): SearchResult[] {
@@ -440,6 +561,13 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
     replaceSegments,
     getMediaSummaries,
     listTags,
+    listTagCategories,
+    createTagCategory,
+    renameTagCategory,
+    deleteTagCategory,
+    reorderTagCategories,
+    setTagCategory,
+    renameTag,
     searchSegments,
     getMissingMedia,
     relocateMissingMedia,

@@ -77,7 +77,7 @@ import ScanUnsupportedResultDialog from './components/ScanUnsupportedResultDialo
 import type { ScanResultWithRecord } from './components/ScanUnsupportedResultDialog';
 import { moveFilesToFolder } from './util/moveFiles';
 import type { MoveFilesResult } from './util/moveFiles';
-import { exportEdlFile, readEdlFile, loadLlcProject, askForEdlImport, isLlcProjectPath } from './edlStore';
+import { exportEdlFile, readEdlFile, loadLlcProject, renameTagInLlcProject, askForEdlImport, isLlcProjectPath } from './edlStore';
 import { formatYouTube, getFrameCountRaw, formatTsvHuman } from './edlFormats';
 import {
   getOutPath, getOutDir,
@@ -102,7 +102,7 @@ import getSwal, { errorToast, showPlaybackFailedMessage } from './swal';
 import { adjustRate } from './util/rate-calculator';
 import { askExtractFramesAsImages } from './dialogs/extractFrames';
 import type { CleanupChoicesType, OpenFileResponse } from './dialogs';
-import { askForOutDir, askForImportChapters, askForFileOpenAction, askForScanRecordAction, askForSubfolderScanRecordsAction, showDiskFull, showExportFailedDialog, showConcatFailedDialog, openYouTubeChaptersDialog, showRefuseToOverwrite, showOpenDialog, showMuxNotSupported, promptDownloadMediaUrl, showOutputNotWritable, deleteFiles, mustDisallowVob, toastError } from './dialogs';
+import { askForOutDir, askForImportChapters, askForFileOpenAction, askForScanRecordAction, askForSubfolderScanRecordsAction, showDiskFull, showExportFailedDialog, showConcatFailedDialog, openYouTubeChaptersDialog, showRefuseToOverwrite, showOpenDialog, showMuxNotSupported, promptDownloadMediaUrl, showOutputNotWritable, deleteFiles, mustDisallowVob, toastError, renameTagDialog } from './dialogs';
 import { openSendReportDialog } from './reporting';
 import { sortSegments, convertSegmentsToChaptersWithGaps, hasAnySegmentOverlap, isDurationValid, getPlaybackAction, getSegmentTags, filterNonMarkers, isInitialSegment, getExtractedFramesSegPrefix } from './segments';
 import type { GenerateMergedOutFileNamesParams, GeneratedOutFileNames } from './util/outputNameTemplate';
@@ -116,6 +116,7 @@ import type { CaptureFormat, KeyboardAction, ApiActionRequest } from '../../comm
 import { openFilesActionArgsSchema } from '../../common/types.js';
 import type { FFprobeChapter, FFprobeStream } from '../../common/ffprobe.js';
 import { parseFfprobeDuration } from '../../common/util.js';
+import { isSameSimpleTag } from '../../common/simpleTags';
 
 import useLoading from './hooks/useLoading';
 import useVideo from './hooks/useVideo';
@@ -136,6 +137,7 @@ import WhatsNew from './components/WhatsNew';
 import mainApi from './mainApi.js';
 import MediaManager from './mediaManager/MediaManager';
 import SegmentTagsPanel from './components/SegmentTagsPanel';
+import TagCategoriesDialog from './components/TagCategoriesDialog';
 import { findIncompatibleSources, getChapterName, getCutSegmentArgs, getMergeChapters } from './mediaManager/mergeSegments';
 import type { MergeItem } from './mediaManager/mergeSegments';
 import type { LibrarySegment, SearchResult } from '../../main/mediaLibrary';
@@ -225,6 +227,11 @@ function App() {
   // Incremented when segments have been saved to the media library, so that the media manager shows them (e.g. the save when closing a file can finish after the media manager is shown)
   const [mediaLibraryVersion, setMediaLibraryVersion] = useState(0);
   const onLibrarySaved = useCallback(() => setMediaLibraryVersion((v) => v + 1), []);
+  // Incremented when the tag categories have been changed
+  const [tagCategoriesVersion, setTagCategoriesVersion] = useState(0);
+  const onTagCategoriesChanged = useCallback(() => setTagCategoriesVersion((v) => v + 1), []);
+  const [tagCategoriesDialogOpen, setTagCategoriesDialogOpen] = useState(false);
+  const showTagCategoriesDialog = useCallback(() => setTagCategoriesDialogOpen(true), []);
   // The media library record of the open file. Its segments are then also saved to the library
   const [mediaLibraryMedia, setMediaLibraryMedia] = useState<{ mediaId: number, filePath: string, fromMediaManager: boolean }>();
   // When a segment is opened from the media manager's search results, jump to it once the file has been loaded
@@ -398,7 +405,7 @@ function App() {
   }, [isFileOpened]);
 
   const {
-    cutSegments, cutSegmentsHistory, createSegmentsFromKeyframes, shuffleSegments, detectBlackScenes, detectSilentScenes, detectSceneChanges, removeSegment, invertAllSegments, fillSegmentsGaps, combineOverlappingSegments, combineSelectedSegments, modifySelectedSegmentTimes, alignSegmentTimesToKeyframes, updateSegOrder, updateSegOrders, reorderSegsByStartTime, addSegment, setCutStart, setCutEnd, labelSegment, splitCurrentSegment, focusSegmentAtCursor, selectSegmentsAtCursor, createNumSegments, createFixedDurationSegments, createFixedByteSizedSegments, createRandomSegments, getSegEstimatedSize, haveInvalidSegs, currentSegIndexSafe, currentCutSeg, inverseCutSegments, clearSegments, clearSegColorCounter, loadCutSegments, setCutTime, setCurrentSegIndex, labelSelectedSegments, deselectAllSegments, selectAllSegments, selectOnlyCurrentSegment, toggleCurrentSegmentSelected, invertSelectedSegments, removeSelectedSegments, unfinishedSegments, removeUnfinishedSegments, selectSegmentsByLabel, selectSegmentsByExpr, selectAllMarkers, mutateSegmentsByExpr, addSimpleTagsToSelectedSegments, toggleSimpleTagOnSegment, addSimpleTagsToSegment, addSimpleTagToSelectedSegments, removeSimpleTagFromAllSegments, toggleSegmentSelected, selectOnlySegment, selectedSegments, segmentsOrInverse, segmentsToExport, duplicateCurrentSegment, duplicateSegment, updateSegAtIndex, findSegmentsAtCursor, maybeCreateFullLengthSegment, currentCutSegOrWholeTimeline, segColorCounter,
+    cutSegments, cutSegmentsHistory, createSegmentsFromKeyframes, shuffleSegments, detectBlackScenes, detectSilentScenes, detectSceneChanges, removeSegment, invertAllSegments, fillSegmentsGaps, combineOverlappingSegments, combineSelectedSegments, modifySelectedSegmentTimes, alignSegmentTimesToKeyframes, updateSegOrder, updateSegOrders, reorderSegsByStartTime, addSegment, setCutStart, setCutEnd, labelSegment, splitCurrentSegment, focusSegmentAtCursor, selectSegmentsAtCursor, createNumSegments, createFixedDurationSegments, createFixedByteSizedSegments, createRandomSegments, getSegEstimatedSize, haveInvalidSegs, currentSegIndexSafe, currentCutSeg, inverseCutSegments, clearSegments, clearSegColorCounter, loadCutSegments, setCutTime, setCurrentSegIndex, labelSelectedSegments, deselectAllSegments, selectAllSegments, selectOnlyCurrentSegment, toggleCurrentSegmentSelected, invertSelectedSegments, removeSelectedSegments, unfinishedSegments, removeUnfinishedSegments, selectSegmentsByLabel, selectSegmentsByExpr, selectAllMarkers, mutateSegmentsByExpr, addSimpleTagsToSelectedSegments, toggleSimpleTagOnSegment, addSimpleTagsToSegment, addSimpleTagToSelectedSegments, removeSimpleTagFromAllSegments, renameSimpleTagInAllSegments, toggleSegmentSelected, selectOnlySegment, selectedSegments, segmentsOrInverse, segmentsToExport, duplicateCurrentSegment, duplicateSegment, updateSegAtIndex, findSegmentsAtCursor, maybeCreateFullLengthSegment, currentCutSegOrWholeTimeline, segColorCounter,
   } = useSegments({ filePath, workingRef, setWorking, setProgress, videoStream: activeVideoStream, fileDuration, getRelevantTime, maxLabelLength, checkFileOpened, invertCutSegments, segmentsToChaptersOnly, timecodePlaceholder, parseTimecode, appendFfmpegCommandLog, fileDurationNonZero, mainFileMeta: mainFileMeta?.ffprobeMeta, seekAbs, activeVideoStreamIndex, activeAudioStreamIndexes, handleError, showGenericDialog, simpleMode, ffmpegHwaccel });
 
   const { getEdlFilePath, projectFileSavePath, getProjectFileSavePath } = useSegmentsAutoSave({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, customOutDir, cutSegments, mediaLibraryMedia, onLibrarySaved });
@@ -1975,6 +1982,75 @@ function App() {
     setMediaManagerVisible(true);
   }, [closeFileWithConfirm, isFileOpened, mediaManagerVisible]);
 
+  // Asks for a new name of a tag, and renames it in all files of the media library and the open file, or only in one file (mediaId, or the open file).
+  // Returns the names if it was renamed
+  const renameTag = useCallback(async ({ name: oldName, mediaId, openFileOnly = false }: { name: string, mediaId?: number | undefined, openFileOnly?: boolean }) => {
+    const allFiles = mediaId == null && !openFileOnly;
+    const enteredName = await renameTagDialog({ name: oldName, allFiles });
+    if (enteredName == null) return undefined;
+
+    try {
+      const libraryTags = await mainApi.mediaLibraryListTags();
+      const existingTag = isSameSimpleTag(enteredName, oldName) ? undefined : libraryTags.find((tag) => isSameSimpleTag(tag.name, enteredName));
+      // Write it the same way as the existing tag, so that they become one
+      const newName = existingTag?.name ?? enteredName;
+
+      if (allFiles) {
+        const count = libraryTags.find((tag) => isSameSimpleTag(tag.name, oldName))?.count ?? 0;
+        const confirmed = await confirmDialog({
+          title: i18n.t('Rename #{{oldName}} to #{{newName}}?', { oldName, newName }),
+          description: [
+            i18n.t('The tag is renamed in all videos of the media manager folder ({{count}} segments), and in their project files.', { count }),
+            ...(existingTag != null ? [i18n.t('The tag #{{newName}} already exists, so the two tags become one. They cannot be separated again.', { newName })] : []),
+          ].join(' '),
+          confirmButtonText: i18n.t('Rename'),
+        });
+        if (!confirmed) return undefined;
+      }
+
+      // Rename in the open file first, or else its next automatic save would bring back the old name
+      if (allFiles || openFileOnly || mediaLibraryMedia?.mediaId === mediaId) renameSimpleTagInAllSegments(oldName, newName);
+      // The open file is then saved as usual
+      if (openFileOnly) return { oldName, newName };
+
+      const { media } = await mainApi.mediaLibraryRenameTag({ oldName, newName, mediaId });
+
+      const failedPaths: string[] = [];
+      await pMap(media, async ({ path }) => {
+        if (path == null || (path === filePath && autoSaveProjectFile)) return;
+        const projectPaths = new Set([getEdlFilePath(path), ...(customOutDir != null ? [getEdlFilePath(path, customOutDir)] : [])]);
+        for (const projectPath of projectPaths) {
+          if (projectPath == null) continue;
+          try {
+            // eslint-disable-next-line no-await-in-loop
+            if (await mainApi.pathExists(projectPath)) await renameTagInLlcProject(projectPath, oldName, newName);
+          } catch (err) {
+            console.error('Failed to rename tag in project file', projectPath, err);
+            failedPaths.push(projectPath);
+          }
+        }
+      }, { concurrency: 4 });
+      onLibrarySaved();
+
+      const missingPaths = media.flatMap(({ path, missing }) => (missing ? [path ?? '?'] : []));
+      if (failedPaths.length > 0 || missingPaths.length > 0) {
+        await remote.dialog.showMessageBox({
+          type: 'warning',
+          message: i18n.t('The tag was renamed in the media manager, but some project files may still have the old name'),
+          detail: [
+            ...(failedPaths.length > 0 ? [i18n.t('Project files that could not be changed:'), ...failedPaths] : []),
+            ...(missingPaths.length > 0 ? [i18n.t('Missing videos:'), ...missingPaths] : []),
+          ].join('\n'),
+        });
+      }
+      return { oldName, newName };
+    } catch (err) {
+      console.error('Failed to rename tag', err);
+      errorToast(i18n.t('Failed to rename the tag'));
+      return undefined;
+    }
+  }, [autoSaveProjectFile, confirmDialog, customOutDir, filePath, getEdlFilePath, mediaLibraryMedia?.mediaId, onLibrarySaved, renameSimpleTagInAllSegments]);
+
   const batchFileJump = useCallback((direction: number, alsoOpen: boolean) => {
     if (batchFiles.length === 0) return;
 
@@ -3220,6 +3296,12 @@ function App() {
                         onAddTags={addSimpleTagsToSegment}
                         onAddTagToSelected={addSimpleTagToSelectedSegments}
                         onRemoveTagFromAll={removeSimpleTagFromAllSegments}
+                        onRenameTagInFile={(name) => renameTag({ name, openFileOnly: true })}
+                        onRenameTagInAllFiles={(name) => renameTag({ name })}
+                        onManageCategories={showTagCategoriesDialog}
+                        // The versions only increase, so their sum changes when any of them does
+                        tagsVersion={mediaLibraryVersion + tagCategoriesVersion}
+                        onCategoriesChanged={onTagCategoriesChanged}
                       />
                     )}
                   </AnimatePresence>
@@ -3326,10 +3408,16 @@ function App() {
                     onClose={() => setMediaManagerVisible(false)}
                     onMergeSegments={mergeLibrarySegments}
                     libraryVersion={mediaLibraryVersion}
+                    categoriesVersion={tagCategoriesVersion}
+                    onRenameTag={renameTag}
+                    onManageCategories={showTagCategoriesDialog}
+                    onCategoriesChanged={onTagCategoriesChanged}
                   />
                 )}
 
                 {/* Dialogs */}
+
+                <TagCategoriesDialog open={tagCategoriesDialogOpen} onOpenChange={setTagCategoriesDialogOpen} version={mediaLibraryVersion + tagCategoriesVersion} onChanged={onTagCategoriesChanged} />
 
                 <ExportConfirm areWeCutting={areWeCutting} segmentsOrInverse={segmentsOrInverse} segmentsToExport={segmentsToExport} willMerge={willMerge} visible={exportConfirmOpen} onClosePress={closeExportConfirm} onExportConfirm={onExportConfirm} renderOutFmt={renderOutFmt} outputDir={outputDir} numStreamsTotal={numStreamsTotal} numStreamsToCopy={numStreamsToCopy} onShowStreamsSelectorClick={handleShowStreamsSelectorClick} outFormat={fileFormat} cutFileTemplate={cutFileTemplateOrDefault} cutMergedFileTemplate={cutMergedFileTemplateOrDefault} generateCutFileNames={generateCutFileNames} generateCutMergedFileNames={generateCutMergedFileNames} currentSegIndexSafe={currentSegIndexSafe} mainCopiedThumbnailStreams={mainCopiedThumbnailStreams} hvc1NeededStreams={hvc1NeededStreams} needSmartCut={needSmartCut} isEncoding={isEncoding} encBitrate={encBitrate} setEncBitrate={setEncBitrate} toggleSettings={toggleSettings} outputPlaybackRate={outputPlaybackRate} lossyMode={lossyMode} neighbouringKeyFrames={neighbouringKeyFrames} findNearestKeyFrameTime={findNearestKeyFrameTime} />
 

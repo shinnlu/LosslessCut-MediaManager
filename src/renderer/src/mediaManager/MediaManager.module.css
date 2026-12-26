@@ -28,12 +28,26 @@
 .tagBar {
   display: flex;
   align-items: center;
-  gap: .3em;
+  flex-wrap: wrap;
+  gap: .2em .8em;
   padding: .3em .6em;
   border-bottom: 1px solid var(--gray-6);
-  overflow-x: auto;
-  white-space: nowrap;
+  overflow-y: auto;
   min-height: 2em;
+  max-height: 9em;
+  flex-shrink: 0;
+}
+
+.tagBarButton {
+  cursor: pointer;
+  opacity: .6;
+}
+
+.tagGroup {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .1em .3em;
 }
 
 .body {

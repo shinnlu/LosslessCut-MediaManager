@@ -4,6 +4,9 @@ import { useCallback, useMemo } from 'react';
 // TODO pull out?
 const { getCurrentWindow, Menu } = window.require('@electron/remote');
 
+// Builds the menu when it's opened, for lists with many items (building a menu for each item up front would be slow)
+export const popupNativeMenu = (template: (MenuItemConstructorOptions | MenuItem)[]) => Menu.buildFromTemplate(template).popup({ window: getCurrentWindow() });
+
 // https://github.com/transflow/use-electron-context-menu
 // https://www.electronjs.org/docs/latest/api/menu-item
 export default function useNativeMenu(

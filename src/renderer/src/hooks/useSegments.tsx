@@ -32,7 +32,7 @@ import { UserFacingError } from '../../errors';
 import { editSegmentByExpressionHelpUrl, selectSegmentByExpressionHelpUrl } from '../../../common/constants';
 import type { Segment as ScopeSegment } from '../../../common/userTypes';
 import type { FfmpegHwAccel } from '../../../common/types';
-import { addSimpleTags, getSimpleTags, parseSimpleTagsInput, removeSimpleTag } from '../../../common/simpleTags';
+import { addSimpleTags, getSimpleTags, isSameSimpleTag, parseSimpleTagsInput, removeSimpleTag, renameSimpleTag } from '../../../common/simpleTags';
 import mainApi from '../mainApi';
 
 const remote = window.require('@electron/remote');
@@ -895,11 +895,11 @@ function useSegments({ filePath, workingRef, setWorking, setProgress, videoStrea
   // Adds simple tags (e.g. "#goal") to the selected segments
   const addSimpleTagsToSelectedSegments = useCallback(async () => {
     if (selectedSegments.length === 0) return;
-    const existingTags = await mainApi.mediaLibraryListTags().then((tags) => tags.map(({ name }) => name)).catch((err: unknown) => {
+    const [existingTags, categories] = await Promise.all([mainApi.mediaLibraryListTags(), mainApi.mediaLibraryListTagCategories()]).catch((err: unknown) => {
       console.error('Failed to list media library tags', err);
-      return [];
+      return [[], []];
     });
-    const value = await addSimpleTagsDialog({ existingTags });
+    const value = await addSimpleTagsDialog({ existingTags, categories });
     if (value == null) return;
     const names = parseSimpleTagsInput(value);
     if (names.length === 0) return;
@@ -935,6 +935,14 @@ function useSegments({ filePath, workingRef, setWorking, setProgress, videoStrea
       getSimpleTags(existingSegment.tags).includes(name) ? { ...existingSegment, tags: removeSimpleTag(existingSegment.tags, name) } : existingSegment
     )));
   }, [safeSetCutSegments]);
+
+  const renameSimpleTagInAllSegments = useCallback((oldName: string, newName: string) => {
+    // Don't touch the segments if there's nothing to rename (e.g. the initial segment would no longer be initial)
+    if (cutSegments.every((segment) => getSimpleTags(segment.tags).every((name) => !isSameSimpleTag(name, oldName)))) return;
+    safeSetCutSegments((existingSegments) => existingSegments.map((existingSegment) => (
+      existingSegment.tags != null ? { ...existingSegment, tags: renameSimpleTag(existingSegment.tags, oldName, newName) } : existingSegment
+    )));
+  }, [cutSegments, safeSetCutSegments]);
 
   const maybeCreateFullLengthSegment = useCallback((newFileDuration: number) => {
     // don't use safeSetCutSegments because we want to set initial: true
@@ -1059,6 +1067,7 @@ function useSegments({ filePath, workingRef, setWorking, setProgress, videoStrea
     addSimpleTagsToSegment,
     addSimpleTagToSelectedSegments,
     removeSimpleTagFromAllSegments,
+    renameSimpleTagInAllSegments,
     deselectAllSegments,
     selectAllSegments,
     selectOnlyCurrentSegment,

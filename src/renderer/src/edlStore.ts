@@ -9,6 +9,7 @@ import { getOutPath } from './util';
 import type { EdlExportType, EdlFileType, EdlImportType, GetFrameCount, LlcProject, SegmentBase, StateSegment } from './types';
 import { llcProjectV1Schema, llcProjectV2Schema } from './types';
 import { mapSaveableSegments } from './segments';
+import { renameTagInLlcProjectText } from './mediaManager/renameTag';
 import isDev from './isDev';
 import { basename } from './util/path';
 
@@ -125,6 +126,13 @@ export async function loadLlcProject(path: string) {
   console.log(`Loaded LLC project v${project.version}, mediaFileName: ${project.mediaFileName}, ${project.cutSegments.length} segments`);
   if (isDev) console.log(project);
   return project;
+}
+
+// Renames a simple tag (e.g. "#goal") in a project file. Everything else in the file is kept as it is. Returns whether the file was changed
+export async function renameTagInLlcProject(path: string, oldName: string, newName: string) {
+  const { text, changed } = renameTagInLlcProjectText(trimBom(await readFile(path, 'utf8')), oldName, newName);
+  if (changed) await writeFile(path, text);
+  return changed;
 }
 
 export async function loadOtio(path: string) {
