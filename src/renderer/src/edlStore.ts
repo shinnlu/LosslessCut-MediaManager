@@ -2,6 +2,7 @@ import JSON5 from 'json5';
 import i18n from 'i18next';
 import invariant from 'tiny-invariant';
 import { ZodError } from 'zod';
+import isEqual from 'lodash/isEqual';
 
 import { parseSrtToSegments, formatSrt, parseCuesheet, parseXmeml, parseFcpXml, parseCsv, parseCutlist, parsePbf, parseEdl, formatCsvHuman, formatTsvHuman, formatCsvFrames, formatCsvSeconds, parseCsvTime, getFrameValParser, parseDvAnalyzerSummaryTxt, parseOtio } from './edlFormats';
 import { askForYouTubeInput, showOpenDialog } from './dialogs';
@@ -11,9 +12,10 @@ import { llcProjectV1Schema, llcProjectV2Schema } from './types';
 import { mapSaveableSegments } from './segments';
 import { renameTagInLlcProjectText } from './mediaManager/renameTag';
 import isDev from './isDev';
+import { parseOldCsvProject } from './util/oldCsvProject';
 import { basename } from './util/path';
 
-const { readFile, writeFile } = window.require('node:fs/promises');
+const { readFile, writeFile, unlink } = window.require('node:fs/promises');
 const cueParser = window.require('cue-parser');
 
 const { dialog } = window.require('@electron/remote');
@@ -126,6 +128,27 @@ export async function loadLlcProject(path: string) {
   console.log(`Loaded LLC project v${project.version}, mediaFileName: ${project.mediaFileName}, ${project.cutSegments.length} segments`);
   if (isDev) console.log(project);
   return project;
+}
+
+export async function loadOldCsvProject(path: string) {
+  return parseOldCsvProject(await readFile(path, 'utf8'));
+}
+
+// Saves the segments of an old CSV project as a new project file, and checks that they can be read back. Fails if the project file already exists
+export async function convertOldCsvProject({ cutSegments, savePath, mediaFilePath }: {
+  cutSegments: LlcProject['cutSegments'],
+  savePath: string,
+  mediaFilePath: string,
+}) {
+  const projectData: LlcProject = { version: 2, mediaFileName: basename(mediaFilePath), cutSegments };
+  await writeFile(savePath, JSON5.stringify(projectData, null, 2), { flag: 'wx' });
+  try {
+    const saved = await loadLlcProject(savePath);
+    invariant(isEqual(saved.cutSegments, cutSegments), 'The saved project differs from the CSV file');
+  } catch (err) {
+    await unlink(savePath);
+    throw err;
+  }
 }
 
 // Renames a simple tag (e.g. "#goal") in a project file. Everything else in the file is kept as it is. Returns whether the file was changed

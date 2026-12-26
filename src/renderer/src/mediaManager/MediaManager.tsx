@@ -16,7 +16,8 @@ import { showOpenDialog } from '../dialogs';
 import { errorToast } from '../swal';
 import { formatDuration } from '../util/duration';
 import { getSuffixedOutPath } from '../util';
-import { loadLlcProject } from '../edlStore';
+import { readEdlFile } from '../edlStore';
+import type useOldCsvProjects from '../hooks/useOldCsvProjects';
 import { basename, dirname, relative, sep } from '../util/path';
 import { isDirectory, listDirectory } from '../util/mediaLibrary';
 import { toLibrarySegments } from './librarySave';
@@ -150,7 +151,7 @@ function Preview({ path, start, end }: { path: string, start: number, end: numbe
   );
 }
 
-export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, onRenameTag, onAddMediaTags, onRemoveMediaTag, onManageCategories, onCategoriesChanged, libraryVersion, categoriesVersion }: {
+export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, onRenameTag, onAddMediaTags, onRemoveMediaTag, onManageCategories, onCategoriesChanged, libraryVersion, categoriesVersion, findOldCsvProject, customOutDir, bottomBar }: {
   onOpenMedia: (a: { path: string, segmentIndex?: number | undefined }) => Promise<void>,
   onClose: () => void,
   onMergeSegments: (results: SearchResult[]) => Promise<void>,
@@ -165,6 +166,9 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
   onRemoveMediaTag: (mediaId: number, name: string) => Promise<void>,
   onManageCategories: () => void,
   onCategoriesChanged: () => void,
+  findOldCsvProject: ReturnType<typeof useOldCsvProjects>['findOldCsvProject'],
+  customOutDir: string | undefined,
+  bottomBar: ReactNode,
 }) {
   const { t } = useTranslation();
 
@@ -242,6 +246,29 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
     refreshSummaries(listing).catch((err: unknown) => console.error('Failed to refresh summaries', err));
   }, [libraryVersion, listing, refreshSummaries]);
 
+  // Imports the segments of a file's project file, or of a CSV project from an old version (which is then converted to a project file).
+  // Returns whether there were any
+  const importProject = useCallback(async ({ path, mediaId, isNew }: { path: string, mediaId: number, isNew: boolean }) => {
+    const getProjectPath = (dir?: string) => getSuffixedOutPath({ customOutDir: dir, filePath: path, nameSuffix: 'proj.llc' });
+    const projectPath = getProjectPath();
+    let project: Awaited<ReturnType<typeof findOldCsvProject>>;
+    if (await mainApi.pathExists(projectPath)) {
+      // Files that are already in the library can have had their segments removed on purpose
+      if (isNew) project = { type: 'llc', path: projectPath };
+    } else if (customOutDir == null || !(await mainApi.pathExists(getProjectPath(customOutDir)))) {
+      project = await findOldCsvProject({ filePath: path, customOutDir });
+      // Not converted, so it would be found again every time
+      if (project?.type === 'csv' && !isNew) return false;
+    }
+    if (project == null) return false;
+
+    const projectSegments = await readEdlFile({ ...project, fps: undefined });
+    const segments = toLibrarySegments(projectSegments.map((segment) => ({ ...createSegment(segment), segColorIndex: 0 })));
+    if (segments.length === 0) return false;
+    await mainApi.mediaLibraryReplaceSegments(mediaId, segments);
+    return true;
+  }, [customOutDir, findOldCsvProject]);
+
   // List the current folder, then add its media files to the library in the background (this also finds files that have been moved)
   useEffect(() => {
     if (currentDir == null) return undefined;
@@ -270,16 +297,8 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
         if (signal.aborted) return;
         try {
           const { media, status } = await mainApi.mediaLibraryResolveMedia(file.path);
-          if (status === 'new') {
-            // Import the segments of an existing project file
-            const projectPath = getSuffixedOutPath({ filePath: file.path, nameSuffix: 'proj.llc' });
-            if (await mainApi.pathExists(projectPath)) {
-              const project = await loadLlcProject(projectPath);
-              const segments = toLibrarySegments(project.cutSegments.map(({ start, end, name, tags }) => ({ ...createSegment({ start, end, name, tags }), segColorIndex: 0 })));
-              if (segments.length > 0) await mainApi.mediaLibraryReplaceSegments(media.id, segments);
-            }
-          }
           if (status !== 'unchanged') changed = true;
+          if (await importProject({ path: file.path, mediaId: media.id, isNew: status === 'new' })) changed = true;
         } catch (err) {
           console.warn('Failed to add file to media library', file.path, err);
         }
@@ -302,7 +321,7 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
       abortController.abort();
       setIndexingStatus(undefined);
     };
-  }, [currentDir, refreshSummaries, refreshTags, t]);
+  }, [currentDir, importProject, refreshSummaries, refreshTags, t]);
 
   // Incremented to search again
   const [searchVersion, setSearchVersion] = useState(0);
@@ -742,6 +761,8 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
           {previewContent ?? <div className={styles['empty']}>{t('Select a file or a segment to preview it')}</div>}
         </div>
       </div>
+
+      {bottomBar}
     </div>
   );
 }

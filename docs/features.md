@@ -34,6 +34,7 @@ Lossless cuts can only start at a keyframe, so a cut starts at the keyframe befo
 - [Import](index.md#importexport-projects) segments from MP4/MKV chapters, CSV, EDL (MPlayer, CMX 3600), YouTube chapters, Cutlist, CUE, DaVinci Resolve/Final Cut Pro XML, FCPXML, PotPlayer bookmarks, SRT subtitles, OpenTimelineIO and DV Analyzer
 - Export segments as CSV, TSV/TXT, SRT subtitles or YouTube chapter timestamps
 - Turn segments into chapters in an otherwise unmodified file ("Segments to chapters" export mode)
+- Segments that old versions saved as CSV (`<name>-llc-edl.csv`) are converted to a project file (`.llc`) when the video is opened, or when its folder is opened in the media manager. A bar then stays at the bottom, to delete the CSV files once you have checked the segments
 - Segments are saved per file in a project file (`.llc`)
 - Undo/redo of segment changes
 

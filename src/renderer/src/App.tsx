@@ -136,6 +136,8 @@ import useHtml5ify from './hooks/useHtml5ify';
 import WhatsNew from './components/WhatsNew';
 import mainApi from './mainApi.js';
 import MediaManager from './mediaManager/MediaManager';
+import ConvertedCsvProjects from './components/ConvertedCsvProjects';
+import useOldCsvProjects from './hooks/useOldCsvProjects';
 import SegmentTagsPanel from './components/SegmentTagsPanel';
 import TagCategoriesDialog from './components/TagCategoriesDialog';
 import { findIncompatibleSources, getChapterName, getCutSegmentArgs, getMergeChapters } from './mediaManager/mergeSegments';
@@ -410,6 +412,7 @@ function App() {
   } = useSegments({ filePath, workingRef, setWorking, setProgress, videoStream: activeVideoStream, fileDuration, getRelevantTime, maxLabelLength, checkFileOpened, invertCutSegments, segmentsToChaptersOnly, timecodePlaceholder, parseTimecode, appendFfmpegCommandLog, fileDurationNonZero, mainFileMeta: mainFileMeta?.ffprobeMeta, seekAbs, activeVideoStreamIndex, activeAudioStreamIndexes, handleError, showGenericDialog, simpleMode, ffmpegHwaccel });
 
   const { getEdlFilePath, projectFileSavePath, getProjectFileSavePath } = useSegmentsAutoSave({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, customOutDir, cutSegments, mediaLibraryMedia, onLibrarySaved });
+  const { convertedCsvProjects, findOldCsvProject, keepCsvProjects, deleteCsvProjects } = useOldCsvProjects({ autoSaveProjectFile, storeProjectInWorkingDir, getEdlFilePath });
 
   const { nonCopiedExtraStreams, exportExtraStreams, mainCopiedThumbnailStreams, numStreamsToCopy, toggleStripVideo, toggleStripAudio, toggleStripSubtitle, toggleStripThumbnail, toggleStripAll, copyStreamIdsByFile, setCopyStreamIdsByFile, copyFileStreams, mainCopiedStreams, setCopyStreamIdsForPath, toggleCopyStreamId, isCopyingStreamId, toggleCopyStreamIds, changeEnabledStreamsFilter, applyEnabledStreamsFilter, enabledStreamsFilter, toggleCopyAllStreamsForPath } = useStreamsMeta({ mainStreams, externalFilesMeta, filePath, autoExportExtraStreams, showGenericDialog });
 
@@ -1725,6 +1728,13 @@ function App() {
           return;
         }
 
+        // then segments that an old version saved as CSV
+        const oldCsvProject = await findOldCsvProject({ filePath: fp, customOutDir: cod });
+        if (oldCsvProject != null) {
+          await loadEdlFile(oldCsvProject);
+          return;
+        }
+
         // OK, we didn't find a project file, instead maybe try to create project (segments) from chapters
         const edl = tryMapChaptersToEdl(chapters);
         if (edl.length > 0 && (enableImportChapters === 'always' || (enableImportChapters === 'ask' && (await askForImportChapters())))) {
@@ -1858,7 +1868,7 @@ function App() {
       resetState();
       throw err;
     }
-  }, [storeProjectInWorkingDir, setWorking, loadEdlFile, getEdlFilePath, enableImportChapters, ensureAccessToSourceDir, loadCutSegments, autoLoadTimecode, enableNativeHevc, ensureWritableOutDir, customOutDir, resetState, clearSegColorCounter, setCopyStreamIdsForPath, setDetectedFileFormat, outFormatLocked, setUsingDummyVideo, setPreviewFilePath, html5ifyAndLoadWithPreferences, setFileFormat, showNotification, showPreviewFileLoadedMessage, showNotNativelySupportedMessage]);
+  }, [storeProjectInWorkingDir, setWorking, loadEdlFile, getEdlFilePath, findOldCsvProject, enableImportChapters, ensureAccessToSourceDir, loadCutSegments, autoLoadTimecode, enableNativeHevc, ensureWritableOutDir, customOutDir, resetState, clearSegColorCounter, setCopyStreamIdsForPath, setDetectedFileFormat, outFormatLocked, setUsingDummyVideo, setPreviewFilePath, html5ifyAndLoadWithPreferences, setFileFormat, showNotification, showPreviewFileLoadedMessage, showNotNativelySupportedMessage]);
 
   const toggleLastCommands = useCallback(() => setLastCommandsVisible((val) => !val), []);
   const toggleSettings = useCallback(() => setSettingsVisible((val) => !val), []);
@@ -3134,6 +3144,8 @@ function App() {
   }), [confirmDialog, handleError, keyboardLayoutMap, setWorking, showGenericDialog, updateKeyboardLayout, working]);
 
 
+  const convertedCsvProjectsBar = <ConvertedCsvProjects projects={convertedCsvProjects} onDelete={deleteCsvProjects} onKeep={keepCsvProjects} />;
+
   const showLeftBar = batchFiles.length > 0 || problemFiles.length > 0;
 
   function renderSubtitles() {
@@ -3440,6 +3452,8 @@ function App() {
                   />
                 </div>
 
+                {!mediaManagerVisible && convertedCsvProjectsBar}
+
                 {tunerVisible != null && <ValueTuners type={tunerVisible} onFinished={() => setTunerVisible(undefined)} />}
 
                 {mediaManagerVisible && (
@@ -3454,6 +3468,9 @@ function App() {
                     onRemoveMediaTag={removeMediaTag}
                     onManageCategories={showTagCategoriesDialog}
                     onCategoriesChanged={onTagCategoriesChanged}
+                    findOldCsvProject={findOldCsvProject}
+                    customOutDir={customOutDir}
+                    bottomBar={convertedCsvProjectsBar}
                   />
                 )}
 

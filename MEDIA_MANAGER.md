@@ -51,6 +51,12 @@ App.tsx  (開檔、關檔、合併、切換畫面)                              
 - 搜尋時，片段視為也有影片的標籤，但自己至少要符合一個。影片自己的標籤符合時，另外列一筆「整部影片」（`SearchResult.segmentIndex` 為 `undefined`）。
 - 檔案還沒加進資料庫時，不能在媒體管理加標籤。不要改成在那時呼叫 `resolveMedia`：索引只會替自己新增的檔案匯入 .llc。
 
+### 舊版的 CSV 專案檔
+
+- 很舊的版本把片段存成 `<影片>-llc-edl.csv`，上游已經不再讀取。這個 fork 在開檔時（App.tsx 的 `tryFindAndLoadProjectFile`）和媒體管理索引時（`importProject`）會自動找，並轉成 `-proj.llc`。邏輯在 `hooks/useOldCsvProjects.ts`、`util/oldCsvProject.ts`（+test）和 `edlStore.ts` 的 `convertOldCsvProject`。
+- 資料庫裡已經有片段，或已經有 .llc 時不轉換，舊資料才不會蓋掉新的。關閉自動儲存專案檔時，只載入、不轉換。
+- 轉換後 CSV 不會自動刪除。下方的 `ConvertedCsvProjects` 會一直顯示（清單存在 localStorage），直到使用者按下刪除或保留。
+
 ## 動到的上游檔案（合併時可能衝突）
 
 下表依衝突風險由高到低排列。合併後請逐一確認「依賴的行為」還成立。
