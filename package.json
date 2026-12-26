@@ -162,7 +162,8 @@
       "buildResources": "build-resources"
     },
     "files": [
-      "out/**/*"
+      "out/**/*",
+      "!node_modules/electron"
     ],
     "asar": {
       "smartUnpack": false
