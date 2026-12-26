@@ -66,7 +66,11 @@ Play your selected segments back to back, and jump between them with the previou
 
 ## Get started
 
-There are no ready-made downloads yet, so build it from source: see [CONTRIBUTING.md](CONTRIBUTING.md). Then open **Media manager** in the menu bar and choose a folder.
+1. [Download the latest version for Windows (x64)](https://github.com/shinnlu/LosslessCut-MediaManager/releases/latest/download/LosslessCut-MediaManager-win-x64.zip), or see [all releases](https://github.com/shinnlu/LosslessCut-MediaManager/releases).
+2. Unzip it and run `LosslessCut-MediaManager.exe`. The app isn't code signed, so Windows may show a SmartScreen warning: click **More info**, then **Run anyway**.
+3. Open **Media manager** in the menu bar and choose a folder.
+
+There are no ready-made downloads for macOS and Linux yet, so build it from source there: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Everything else works like in the original LosslessCut: see its [documentation](https://losslesscut.app/docs).
 

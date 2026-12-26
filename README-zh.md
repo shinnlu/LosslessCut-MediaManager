@@ -66,7 +66,11 @@ LosslessCut-MediaManager 會替你記住。把在意的瞬間標成片段，加�
 
 ## 開始使用
 
-目前還沒有現成的下載檔，請參考 [CONTRIBUTING.md](CONTRIBUTING.md)（英文）自行建置。啟動後，從選單列打開**媒體管理**，再選擇一個資料夾，就可以開始了。
+1. [下載最新的 Windows 版（x64）](https://github.com/shinnlu/LosslessCut-MediaManager/releases/latest/download/LosslessCut-MediaManager-win-x64.zip)，或查看[所有版本](https://github.com/shinnlu/LosslessCut-MediaManager/releases)。
+2. 解壓縮後執行 `LosslessCut-MediaManager.exe`。程式沒有數位簽章，Windows 可能會顯示 SmartScreen 警告，請按**其他資訊**，再按**仍要執行**。
+3. 從選單列打開**媒體管理**，再選擇一個資料夾，就可以開始了。
+
+macOS 和 Linux 目前還沒有現成的下載檔，請參考 [CONTRIBUTING.md](CONTRIBUTING.md)（英文）自行建置。
 
 其他功能都和原版 LosslessCut 相同，請參考[原版說明文件](https://losslesscut.app/docs)（英文）。
 
