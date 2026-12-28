@@ -27,6 +27,7 @@
     "pack-mas-dev": "yarn build && electron-builder --mac mas-dev -c.mas.provisioningProfile=LosslessCut_Dev.provisionprofile -c.mas.identity='Mikael Finstad (JH4PH8B3C8)'",
     "pack-win": "yarn build && electron-builder --win zip --x64",
     "pack-win-dir": "yarn build && electron-builder --win dir --x64",
+    "install-win": "yarn pack-win-dir && node script/installWin.ts",
     "postinstall": "electron-builder install-app-deps",
     "version": "node script/postversion.ts && git add no.mifi.losslesscut.appdata.xml",
     "pack-linux": "yarn build && electron-builder --linux",
