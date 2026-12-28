@@ -537,6 +537,8 @@ function sendOsNotification(options: NotificationConstructorOptions) {
 
 const remoteApi = {
   pathExists,
+  mediaLibraryGetPreviewAutoPlay: () => getMediaLibrary()?.getPreviewAutoPlay() ?? true,
+  mediaLibrarySetPreviewAutoPlay: (...args: Parameters<MediaLibrary['setPreviewAutoPlay']>) => requireMediaLibrary().setPreviewAutoPlay(...args),
   mediaLibraryResolveMedia: (path: string) => requireMediaLibrary().resolveMedia(path),
   mediaLibraryGetMediaByPath: (path: string) => getMediaLibrary()?.getMediaByPath(path),
   mediaLibraryGetSegments: (...args: Parameters<MediaLibrary['getSegments']>) => requireMediaLibrary().getSegments(...args),

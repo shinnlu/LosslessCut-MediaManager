@@ -36,6 +36,10 @@ const { configStore, pathToFileURL } = remote.require('./index.js');
 
 const currentDirStorageKey = 'mediaManagerCurrentDir';
 
+// The browser pauses the video when the window is closed
+let pageClosing = false;
+window.addEventListener('pagehide', () => { pageClosing = true; });
+
 const isInsideDir = (dir: string, path: string) => {
   const rel = relative(dir, path);
   return rel === '' || (!rel.startsWith('..') && !rel.includes(`:${sep}`) && !rel.startsWith(sep));
@@ -112,19 +116,37 @@ function DirTreeNode({ path, name, depth, currentDir, onNavigate }: {
 }
 
 // Plays a segment (or a whole file) of a media file
-function Preview({ path, start, end }: { path: string, start: number, end: number | undefined }) {
+// onAutoPlayChange: called when the user has played or paused the video
+function Preview({ path, start, end, autoPlay, onAutoPlayChange }: {
+  path: string,
+  start: number,
+  end: number | undefined,
+  autoPlay: boolean,
+  onAutoPlayChange: (autoPlay: boolean) => void,
+}) {
   const { t } = useTranslation();
   const videoRef = useRef<HTMLVideoElement>(null);
   // The parent changes the key when the path changes, so this is reset then
   const [error, setError] = useState(false);
+  const [initialAutoPlay] = useState(autoPlay);
+  // A ref, because the video must not go back to the start when this changes
+  const autoPlayRef = useRef(autoPlay);
+  // Set when the end of the segment pauses the video, until its pause event
+  const pausedBySegmentEndRef = useRef(false);
   const src = useMemo(() => pathToFileURL(path).href, [path]);
+
+  const changeAutoPlay = (newAutoPlay: boolean) => {
+    if (newAutoPlay === autoPlayRef.current) return;
+    autoPlayRef.current = newAutoPlay;
+    onAutoPlayChange(newAutoPlay);
+  };
 
   useEffect(() => {
     const video = videoRef.current;
     if (video == null) return;
     if (video.readyState >= 1) {
       video.currentTime = start;
-      video.play().catch(() => undefined);
+      if (autoPlayRef.current) video.play().catch(() => undefined);
     }
   }, [start, end]);
 
@@ -136,10 +158,20 @@ function Preview({ path, start, end }: { path: string, start: number, end: numbe
         className={styles['previewVideo']}
         src={src}
         controls
-        autoPlay
+        autoPlay={initialAutoPlay}
+        onPlay={() => changeAutoPlay(true)}
+        onPause={(e) => {
+          const pausedBySegmentEnd = pausedBySegmentEndRef.current;
+          pausedBySegmentEndRef.current = false;
+          // Only remember when the user pauses, not when playback ends, the preview is removed or the app is closed
+          if (pageClosing || pausedBySegmentEnd || e.currentTarget.ended || !e.currentTarget.isConnected) return;
+          changeAutoPlay(false);
+        }}
         onLoadedMetadata={(e) => { e.currentTarget.currentTime = start; }}
         onTimeUpdate={(e) => {
           if (end != null && e.currentTarget.currentTime >= end) {
+            // There is no pause event if it's already paused
+            if (!e.currentTarget.paused) pausedBySegmentEndRef.current = true;
             e.currentTarget.pause();
             e.currentTarget.currentTime = start;
           }
@@ -184,8 +216,30 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
   const [indexingStatus, setIndexingStatus] = useState<string>();
   // What is shown in the preview panel
   const [selection, setSelection] = useState<{ type: 'file', path: string } | { type: 'result', result: SearchResult }>();
-  const [loadedFileSegments, setLoadedFileSegments] = useState<{ path: string, segments: LibrarySegment[] }>();
+  const [loadedFileSegments, setLoadedFileSegments] = useState<{ mediaId: number, segments: LibrarySegment[] }>();
   const [previewSegment, setPreviewSegment] = useState<{ start: number, end: number | undefined }>();
+
+  // Whether previews start playing by themselves. Kept in the library, undefined until it has been loaded
+  const [previewAutoPlay, setPreviewAutoPlay] = useState<boolean>();
+  useEffect(() => {
+    let canceled = false;
+    (async () => {
+      let autoPlay = true;
+      try {
+        autoPlay = await mainApi.mediaLibraryGetPreviewAutoPlay();
+      } catch (err) {
+        console.error('Failed to load the state of the preview', err);
+      }
+      if (!canceled) setPreviewAutoPlay(autoPlay);
+    })();
+    return () => { canceled = true; };
+    // Each folder has its own library
+  }, [rootDir]);
+
+  const changePreviewAutoPlay = useCallback((autoPlay: boolean) => {
+    setPreviewAutoPlay(autoPlay);
+    mainApi.mediaLibrarySetPreviewAutoPlay(autoPlay).catch((err: unknown) => console.error('Failed to save the state of the preview', err));
+  }, []);
 
   // Search
   const [searchTags, setSearchTags] = useState<string[]>([]);
@@ -342,24 +396,32 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
     return () => { canceled = true; };
   }, [debouncedSearchText, libraryVersion, rootDir, searchActive, searchMode, searchTags, searchVersion, t]);
 
-  // Segments of the selected file
   const selectedFilePath = selection?.type === 'file' ? selection.path : undefined;
   const selectedFileMediaId = selectedFilePath != null ? summaries.get(selectedFilePath)?.mediaId : undefined;
+  // The file that is shown in the preview panel
+  const previewMediaId = selection?.type === 'result' ? selection.result.mediaId : selectedFileMediaId;
+
+  // All segments of that file
   useEffect(() => {
-    if (selectedFilePath == null || selectedFileMediaId == null) return undefined;
+    if (previewMediaId == null) return undefined;
     let canceled = false;
     (async () => {
-      const segments = await mainApi.mediaLibraryGetSegments(selectedFileMediaId);
-      if (!canceled) setLoadedFileSegments({ path: selectedFilePath, segments });
+      const segments = await mainApi.mediaLibraryGetSegments(previewMediaId);
+      if (!canceled) setLoadedFileSegments({ mediaId: previewMediaId, segments });
     })().catch(console.error);
     return () => { canceled = true; };
     // Also load them again when they have been changed (e.g. a tag was renamed)
-  }, [libraryVersion, selectedFileMediaId, selectedFilePath]);
-  const selectedFileSegments = loadedFileSegments != null && loadedFileSegments.path === selectedFilePath ? loadedFileSegments.segments : undefined;
+  }, [libraryVersion, previewMediaId]);
+  const previewFileSegments = loadedFileSegments != null && loadedFileSegments.mediaId === previewMediaId ? loadedFileSegments.segments : undefined;
 
-  // Tags of the whole file that is shown in the preview panel
-  const previewMediaId = selection?.type === 'result' ? selection.result.mediaId : selectedFileMediaId;
+  // Tags of the whole file
   const previewMediaTags = useMediaTags({ mediaId: previewMediaId, version: libraryVersion });
+
+  // Tags of the whole file and of all its segments, in lower case. They are highlighted in the tag bar
+  const previewTags = useMemo(() => new Set([
+    ...(previewMediaTags ?? []),
+    ...(previewFileSegments ?? []).flatMap((segment) => getSimpleTags(segment.tags)),
+  ].map((tag) => tag.toLowerCase())), [previewFileSegments, previewMediaTags]);
 
   const navigate = useCallback((dir: string) => {
     setCurrentDir(dir);
@@ -506,7 +568,7 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
     previewContent = (
       <>
         {!result.missing && result.mediaPath != null ? (
-          <Preview key={result.mediaPath} path={result.mediaPath} start={result.start} end={result.end} />
+          previewAutoPlay != null && <Preview key={result.mediaPath} path={result.mediaPath} start={result.start} end={result.end} autoPlay={previewAutoPlay} onAutoPlayChange={changePreviewAutoPlay} />
         ) : (
           <div style={{ padding: '1em', color: dangerColor }}><FaExclamationTriangle /> {t('This file is missing. Use "Find missing files" to look for it.')}</div>
         )}
@@ -525,15 +587,15 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
     const { path } = selection;
     previewContent = (
       <>
-        <Preview key={path} path={path} start={previewSegment?.start ?? 0} end={previewSegment?.end} />
+        {previewAutoPlay != null && <Preview key={path} path={path} start={previewSegment?.start ?? 0} end={previewSegment?.end} autoPlay={previewAutoPlay} onAutoPlayChange={changePreviewAutoPlay} />}
         <div style={{ padding: '.5em', overflow: 'auto', flexGrow: 1 }}>
           <div style={{ fontWeight: 'bold', wordBreak: 'break-all' }}>{basename(path)}</div>
           <Button style={{ margin: '.5em 0', padding: '.3em 1em' }} onClick={() => onOpenMedia({ path })}><FaPlay style={{ fontSize: '.8em' }} /> {t('Open')}</Button>
           {mediaTagsContent}
-          {selectedFileSegments != null && selectedFileSegments.length > 0 && (
+          {previewFileSegments != null && previewFileSegments.length > 0 && (
             <table className={styles['table']}>
               <tbody>
-                {selectedFileSegments.map((segment, index) => (
+                {previewFileSegments.map((segment, index) => (
                   <tr
                     // Segments have no ID, and the list only changes when another file is selected
                     // eslint-disable-next-line react/no-array-index-key
@@ -595,11 +657,12 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
             {categories.length > 0 && <span className={styles['muted']}>{category?.name ?? t('Uncategorized')}</span>}
             {tags.map(({ name, count }) => {
               const active = searchTags.some((tag) => isSameSimpleTag(tag, name));
+              const inVideo = !active && previewTags.has(name.toLowerCase());
               return (
                 <span
                   key={name}
                   role="button"
-                  className={[styles['chipButton'], ...(active ? [styles['chipActive']] : [])].join(' ')}
+                  className={[styles['chipButton'], ...(active ? [styles['chipActive']] : []), ...(inVideo ? [styles['chipInVideo']] : [])].join(' ')}
                   onClick={() => toggleSearchTag(name)}
                   onContextMenu={() => showTagMenu(name)}
                   title={t('Click to search. Right click for more')}

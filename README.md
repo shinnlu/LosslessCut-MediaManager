@@ -17,7 +17,7 @@ LosslessCut-MediaManager remembers it for you. Mark the moments you care about, 
 
 ### Your whole collection in one window
 
-Choose a folder and browse every video in it, subfolders included. See at a glance how many segments each one has and how they're tagged, with the files you've tagged the most at the top. Click to preview, double click to start cutting.
+Choose a folder and browse every video in it, subfolders included. See at a glance how many segments each one has and how they're tagged, with the files you've tagged the most at the top. Click to preview and see the video's tags light up in the tag bar, double click to start cutting. Pause a preview, and the next ones stay paused too, until you press play.
 
 ### Search for moments, not files
 

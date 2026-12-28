@@ -162,6 +162,12 @@
   border-color: var(--gray-8);
 }
 
+/* A tag of the selected video */
+.chipInVideo, .chipInVideo:hover {
+  border-color: var(--cyan-9);
+  background-color: var(--cyan-5);
+}
+
 .chipActive, .chipActive:hover {
   background-color: var(--cyan-9);
   color: white;

@@ -12,7 +12,7 @@ import { computeFingerprint as defaultComputeFingerprint } from './fingerprint.j
 // With a rootDir, the paths of the files inside it are stored relative to it (with / as separator),
 // so that the database still matches the files after the whole folder has been moved (e.g. a drive that got another letter).
 
-const schemaVersion = 3;
+const schemaVersion = 4;
 
 export interface MediaRecord {
   id: number,
@@ -102,6 +102,8 @@ interface MediaRow {
   added_at: number,
   last_seen_at: number,
 }
+
+const previewAutoPlayKey = 'previewAutoPlay';
 
 // For LIKE '%...%' ESCAPE '\'
 const escapeLike = (text: string) => text.replaceAll(/[%_\\]/g, (c) => `\\${c}`);
@@ -209,6 +211,10 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
           );
           CREATE INDEX media_tags_tag_id ON media_tags(tag_id);
         `);
+      }
+      if (version < 4) {
+        // State of the media manager that belongs to this library. Values are JSON
+        db.exec('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
       }
       // PRAGMA doesn't support parameters, and schemaVersion is a constant number
       // eslint-disable-next-line unicorn-js/no-unsafe-sqlite-interpolation
@@ -631,7 +637,19 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
     }
   }
 
+  // Whether previews start playing by themselves: as the user last left the preview, playing or paused
+  function getPreviewAutoPlay() {
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(previewAutoPlayKey) as { value: string } | undefined;
+    return row == null || JSON.parse(row.value) !== false;
+  }
+
+  function setPreviewAutoPlay(autoPlay: boolean) {
+    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(previewAutoPlayKey, JSON.stringify(autoPlay));
+  }
+
   return {
+    getPreviewAutoPlay,
+    setPreviewAutoPlay,
     resolveMedia,
     getMediaByPath,
     getSegments,

@@ -19,7 +19,7 @@ App.tsx  (開檔、關檔、合併、切換畫面)                              
 
 | 檔案 | 用途 |
 |---|---|
-| `src/main/mediaLibrary.ts`（+test） | 資料庫：media／segments／tags／segment_tags／media_tags／tag_categories 六張表，schema 版本記在 `PRAGMA user_version`。路徑存成相對於開啟目錄的路徑，並從舊的單一資料庫匯入（`importFromLibrary`） |
+| `src/main/mediaLibrary.ts`（+test） | 資料庫：media／segments／tags／segment_tags／media_tags／tag_categories／settings 七張表，schema 版本記在 `PRAGMA user_version`。路徑存成相對於開啟目錄的路徑，並從舊的單一資料庫匯入（`importFromLibrary`） |
 | `src/main/fingerprint.ts`（+test） | 快速指紋：`大小:CRC32(開頭、中間、結尾各 1MB)` |
 | `src/common/simpleTags.ts`（+test） | 簡單標籤：片段 tags 裡 key 為 `#名稱`、value 為 `''` 的項目。.llc 格式不用改 |
 | `src/renderer/src/mediaManager/MediaManager.tsx`（+css） | 媒體管理畫面：目錄樹、檔案清單、標籤搜尋、預覽、合併 |
@@ -37,6 +37,11 @@ App.tsx  (開檔、關檔、合併、切換畫面)                              
 - 位置是 `<開啟目錄>/.losslesscut/media-library.sqlite`，在 Windows 上會設成隱藏資料夾。每個開啟目錄各有一個資料庫。
 - `src/main/index.ts` 的 `getMediaLibrary()` 會讀 config 的 `mediaManagerLastDir`。換目錄時，會關掉舊的資料庫，再開新的。
 - 第一次在某個目錄建立資料庫時，會把舊版放在設定資料夾的 `media-library.sqlite`（`configStore.getConfigDir()`）中，屬於這個目錄的資料複製過來。
+
+### 預覽的播放狀態
+
+- 使用者在預覽按下播放或暫停後，狀態會存在資料庫的 `settings` 表（`previewAutoPlay`），之後點選的影片照這個狀態決定要不要自動播放。每個開啟目錄各自記錄。
+- 片段播到結尾、影片播完、切換影片和關閉程式時，瀏覽器也會觸發 `pause` 事件，`Preview` 必須略過這些情況，不能記成使用者暫停。
 
 ### 標籤分類與改名
 

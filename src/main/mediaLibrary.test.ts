@@ -369,6 +369,28 @@ describe('segments, tags and search', () => {
   });
 });
 
+test('previewAutoPlay is kept, also in a database from before it existed', () => {
+  const dbPath = join(dir, 'library.sqlite');
+  createMediaLibrary(dbPath).close();
+  const db = new DatabaseSync(dbPath);
+  db.exec('DROP TABLE settings; PRAGMA user_version = 3');
+  db.close();
+
+  const upgraded = createMediaLibrary(dbPath);
+  expect(upgraded.getPreviewAutoPlay()).toBe(true);
+  upgraded.setPreviewAutoPlay(false);
+  upgraded.close();
+
+  const reopened = createMediaLibrary(dbPath);
+  try {
+    expect(reopened.getPreviewAutoPlay()).toBe(false);
+    reopened.setPreviewAutoPlay(true);
+    expect(reopened.getPreviewAutoPlay()).toBe(true);
+  } finally {
+    reopened.close();
+  }
+});
+
 describe('rootDir', () => {
   test('stores paths relative to rootDir, so the whole folder can be moved', async () => {
     const root = join(dir, 'root');
