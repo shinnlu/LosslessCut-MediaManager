@@ -41,6 +41,35 @@ async function moveFile(from: string, to: string) {
   }
 }
 
+// Renames all the files or none. Nothing is overwritten.
+// Goes through temporary names, so that files can swap names (e.g. -1 and -cover) and only the case can change
+export async function renameFiles(renames: { from: string, to: string }[]) {
+  const fromPaths = new Set(renames.map(({ from }) => from.toLowerCase()));
+  for (const { to } of renames) {
+    // The names are checked again, because files may have changed since the user saw them
+    if (!fromPaths.has(to.toLowerCase()) && await pathExists(to)) throw new Error(i18n.t('A file with this name already exists: {{name}}', { name: parse(to).base }));
+  }
+
+  const withTemp = renames.map((item, i) => ({ ...item, temp: `${item.to}.${Date.now()}-${i}.renaming` }));
+  const done: { from: string, to: string }[] = [];
+  try {
+    for (const { from, temp } of withTemp) {
+      await rename(from, temp);
+      done.push({ from, to: temp });
+    }
+    for (const { temp, to } of withTemp) {
+      await rename(temp, to);
+      done.push({ from: temp, to });
+    }
+  } catch (err) {
+    // Undo in reverse order
+    for (const { from, to } of done.toReversed()) {
+      await rename(to, from).catch((undoErr: unknown) => console.error('Failed to undo rename', to, from, undoErr));
+    }
+    throw err;
+  }
+}
+
 export interface MoveFilesResult {
   moved: { from: string, to: string }[],
   failed: { path: string, error: string }[],

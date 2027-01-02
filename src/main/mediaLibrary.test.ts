@@ -367,6 +367,15 @@ describe('segments, tags and search', () => {
     expect(result!.missing).toBe(false);
     expect(result!.mediaPath).toBe(newPath);
   });
+
+  test('setMediaPath after renaming a file', async () => {
+    const { pathA, a } = await setup();
+    const newPath = join(dir, 'renamed.mp4');
+    await rename(pathA, newPath);
+    library.setMediaPath(a.id, newPath);
+    expect(library.getMediaByPath(newPath)?.id).toBe(a.id);
+    expect(library.getMediaByPath(pathA)).toBeUndefined();
+  });
 });
 
 test('previewAutoPlay is kept, also in a database from before it existed', () => {

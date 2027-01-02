@@ -1090,7 +1090,7 @@
   "Name": "名稱",
   "Size": "大小",
   "Double click to open the folder": "雙擊開啟資料夾",
-  "Double click to open. Right click to add tags": "雙擊開啟，按右鍵可加上標籤",
+  "Double click to open. Right click to rename or add tags": "雙擊開啟，按右鍵可改名或加上標籤",
   "Show all files": "顯示所有檔案",
   "Indexing {{done}} / {{total}}": "建立索引中 {{done}} / {{total}}",
   "Search failed": "搜尋失敗",
@@ -1171,5 +1171,15 @@
   "The tag was renamed in the media manager, but some project files may still have the old name": "媒體管理中的標籤已改名，但部分專案檔可能還是舊名稱",
   "There is already a category with this name": "已經有同名的分類",
   "Unable to change the tag categories. Make sure that a folder has been chosen in the media manager.": "無法變更標籤分類。請確認已在媒體管理中選擇資料夾。",
-  "Uncategorized": "未分類"
+  "Uncategorized": "未分類",
+  "A file with this name already exists: {{name}}": "已經有同名的檔案：{{name}}",
+  "A name can't contain any of these characters: {{chars}}": "名稱不能包含這些字元：{{chars}}",
+  "Cover": "封面",
+  "Current name": "目前檔名",
+  "New name": "新檔名",
+  "Failed to rename": "改名失敗",
+  "Other videos have the same code, so some of these images may belong to them: {{names}}": "有其他影片的編號相同，部分圖片可能屬於它們：{{names}}",
+  "Rename {{count}} files_other": "改名 {{count}} 個檔案",
+  "Rename...": "改名…",
+  "Some new names are already taken by other files. Nothing will be renamed.": "部分新檔名已被其他檔案使用，不會改名任何檔案。"
 }

@@ -25,6 +25,7 @@ App.tsx  (開檔、關檔、合併、切換畫面)                              
 | `src/renderer/src/mediaManager/MediaManager.tsx`（+css） | 媒體管理畫面：目錄樹、檔案清單、標籤搜尋、預覽、合併 |
 | `src/renderer/src/mediaManager/librarySave.ts`（+test） | 什麼時候要把編輯器的片段寫進資料庫（純函式，有測試） |
 | `src/renderer/src/mediaManager/mergeSegments.ts`（+test） | 合併片段時的 ffmpeg 參數、章節、格式相容檢查 |
+| `src/renderer/src/mediaManager/renameMedia.ts`（+test） | 影片改名時，哪些圖片和附屬檔要一起改、改成什麼（純函式）。實際改名在 `util/moveFiles.ts` 的 `renameFiles` |
 | `src/renderer/src/mediaManager/renameTag.ts`（+test） | 改 .llc 內容裡的標籤名稱（純函式）。實際讀寫在 `edlStore.ts` 的 `renameTagInLlcProject` |
 | `src/renderer/src/components/SegmentTagsPanel.tsx` | 「待匯出的段落」右邊的標籤框，依分類分組 |
 | `src/renderer/src/components/TagCategoriesDialog.tsx` | 「標籤分類」對話框：新增、改名、刪除、排序 |
@@ -61,6 +62,13 @@ App.tsx  (開檔、關檔、合併、切換畫面)                              
 - 很舊的版本把片段存成 `<影片>-llc-edl.csv`，上游已經不再讀取。這個 fork 在開檔時（App.tsx 的 `tryFindAndLoadProjectFile`）和媒體管理索引時（`importProject`）會自動找，並轉成 `-proj.llc`。邏輯在 `hooks/useOldCsvProjects.ts`、`util/oldCsvProject.ts`（+test）和 `edlStore.ts` 的 `convertOldCsvProject`。
 - 資料庫裡已經有片段，或已經有 .llc 時不轉換，舊資料才不會蓋掉新的。關閉自動儲存專案檔時，只載入、不轉換。
 - 轉換後 CSV 不會自動刪除。下方的 `ConvertedCsvProjects` 會一直顯示（清單存在 localStorage），直到使用者按下刪除或保留。
+
+### 影片改名
+
+- 在檔案清單右鍵影片「改名」。影片檔名的格式是「編號 + 空白 + 名字」，編號是開頭的「英文-數字」（各 3–4 碼，例如 `ALD-123`）。
+- 圖片靠編號找（名字可以和影片不同）；影片沒有編號時，改用完整檔名找。第一張（無後綴 → `-cover` → `-1`、`-2`…）改成 `<新名>-cover`，其他依序 `-1`、`-2`。其他同名檔（`-proj.llc`、字幕）保留後綴；輸出資料夾裡的 `-proj.llc` 也會改。其他影片不會動。
+- 改名前一定先顯示預覽（`confirmMediaRenameDialog`）。新檔名被其他檔案佔用時，整批不改。`renameFiles` 先全部改成暫名再改成新名，失敗時改回原名。
+- 改名前要先關掉預覽：Windows 上播放中的檔案不能改名。改名後用 `setMediaPath` 更新資料庫的路徑，再重新列出資料夾。
 
 ## 動到的上游檔案（合併時可能衝突）
 
@@ -129,3 +137,4 @@ App.tsx  (開檔、關檔、合併、切換畫面)                              
    - 右鍵標籤設定分類，標籤框和媒體管理的標籤列都要分組。
    - 右鍵標籤「在所有影片改名」，再用拖曳開啟另一支有該標籤的影片，不能出現舊名稱。
    - 把一支影片搬到子資料夾後，再進入那個資料夾，片段要還在（靠指紋認回）。
+   - 右鍵有片段和多張圖片的影片「改名」，預覽要列出影片、圖片（第一張是封面）和 `-proj.llc`。確認後，片段和標籤都還在。

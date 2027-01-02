@@ -669,6 +669,8 @@ export function createMediaLibrary(dbPath: string, { rootDir, computeFingerprint
     searchSegments,
     getMissingMedia,
     relocateMissingMedia,
+    // After the file has been renamed
+    setMediaPath,
     importFromLibrary,
     close: () => db.close(),
   };

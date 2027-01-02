@@ -558,6 +558,7 @@ const remoteApi = {
   mediaLibraryRenameTag: (...args: Parameters<MediaLibrary['renameTag']>) => getMediaLibrary()?.renameTag(...args) ?? { numSegments: 0, media: [] },
   mediaLibrarySearchSegments: (...args: Parameters<MediaLibrary['searchSegments']>) => getMediaLibrary()?.searchSegments(...args) ?? [],
   mediaLibraryRelocateMissingMedia: (...args: Parameters<MediaLibrary['relocateMissingMedia']>) => requireMediaLibrary().relocateMissingMedia(...args),
+  mediaLibrarySetMediaPath: (...args: Parameters<MediaLibrary['setMediaPath']>) => requireMediaLibrary().setMediaPath(...args),
   downloadMediaUrl,
   fileTypeFromFile,
   focusWindow,

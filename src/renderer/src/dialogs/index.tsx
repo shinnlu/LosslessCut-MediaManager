@@ -591,6 +591,71 @@ export async function renameTagDialog({ name, allFiles }: { name: string, allFil
   return newName === name ? undefined : newName;
 }
 
+// Asks for the new name of a video, without the extension. Returns undefined if canceled or unchanged
+export async function renameMediaDialog(stem: string) {
+  const { value } = await getSwal().Swal.fire<string>({
+    showCancelButton: true,
+    title: i18n.t('Rename'),
+    input: 'text',
+    inputValue: stem,
+    inputValidator: (v: string) => {
+      if (v.trim() === '') return i18n.t('Enter a name');
+      // Not allowed on Windows
+      if (/[\\/:*?"<>|]/.test(v)) return i18n.t('A name can\'t contain any of these characters: {{chars}}', { chars: String.raw`\ / : * ? " < > |` });
+      return null;
+    },
+  });
+  const newStem = value?.trim();
+  return newStem === stem ? undefined : newStem;
+}
+
+// Shows which files will be renamed, and to what. Returns true if the user wants to rename them
+export async function confirmMediaRenameDialog({ items, conflicts, otherVideos }: {
+  items: { from: string, to: string, kind: 'video' | 'cover' | 'image' | 'other' }[],
+  conflicts: ReadonlySet<string>,
+  otherVideos: string[],
+}) {
+  const canRename = conflicts.size === 0;
+  const { isConfirmed } = await getSwal().ReactSwal.fire({
+    title: i18n.t('Rename {{count}} files', { count: items.length }),
+    width: '50em',
+    html: (
+      <div style={{ textAlign: 'left', fontSize: '.9em' }}>
+        {otherVideos.length > 0 && (
+          <div style={{ color: warningColor, marginBottom: '.5em' }}>
+            <FaExclamationTriangle style={{ verticalAlign: 'middle', marginRight: '.3em' }} />
+            {i18n.t('Other videos have the same code, so some of these images may belong to them: {{names}}', { names: otherVideos.join(', ') })}
+          </div>
+        )}
+        {!canRename && <div style={{ color: dangerColor, marginBottom: '.5em' }}>{i18n.t('Some new names are already taken by other files. Nothing will be renamed.')}</div>}
+        <div style={{ maxHeight: '50vh', overflowY: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+            <thead>
+              <tr><th style={{ textAlign: 'left' }}>{i18n.t('Current name')}</th><th /><th style={{ textAlign: 'left' }}>{i18n.t('New name')}</th><th /></tr>
+            </thead>
+            <tbody>
+              {items.map(({ from, to, kind }) => (
+                <tr key={from} style={{ borderTop: '1px solid var(--gray-6)' }}>
+                  <td style={{ wordBreak: 'break-all', padding: '.2em 0' }}>{from}</td>
+                  <td style={{ padding: '0 .5em' }}><FaArrowRight style={{ verticalAlign: 'middle' }} /></td>
+                  <td style={{ wordBreak: 'break-all', ...(conflicts.has(to) && { color: dangerColor }) }}>{to}</td>
+                  <td style={{ whiteSpace: 'nowrap', paddingLeft: '.5em', opacity: 0.7 }}>{kind === 'cover' ? i18n.t('Cover') : ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ),
+    showConfirmButton: canRename,
+    showCancelButton: true,
+    confirmButtonText: i18n.t('Rename'),
+    cancelButtonText: i18n.t(canRename ? 'Cancel' : 'OK'),
+    focusConfirm: true,
+  });
+  return isConfirmed;
+}
+
 export async function newTagCategoryDialog() {
   const { value } = await getSwal().Swal.fire<string>({
     showCancelButton: true,

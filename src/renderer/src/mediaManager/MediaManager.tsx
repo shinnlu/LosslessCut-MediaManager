@@ -12,16 +12,18 @@ import Button from '../components/Button';
 import Checkbox from '../components/Checkbox';
 import TextInput from '../components/TextInput';
 import mainApi from '../mainApi';
-import { showOpenDialog } from '../dialogs';
+import { confirmMediaRenameDialog, renameMediaDialog, showOpenDialog } from '../dialogs';
+import { renameFiles } from '../util/moveFiles';
+import { getMediaRenamePlan } from './renameMedia';
 import { errorToast } from '../swal';
 import { formatDuration } from '../util/duration';
 import { getSuffixedOutPath } from '../util';
 import { readEdlFile } from '../edlStore';
 import type useOldCsvProjects from '../hooks/useOldCsvProjects';
-import { basename, dirname, relative, sep } from '../util/path';
+import { basename, dirname, join, parse, relative, sep } from '../util/path';
 import { isDirectory, listDirectory } from '../util/mediaLibrary';
 import { toLibrarySegments } from './librarySave';
-import type { DirListing } from '../util/mediaLibrary';
+import type { DirEntryFile, DirListing } from '../util/mediaLibrary';
 import { isMediaFile, listFilesRecursively } from '../util/scanUnsupported';
 import { createSegment } from '../segments';
 import type { LibrarySegment, MediaSummary, SearchResult, TagSearchMode } from '../../../main/mediaLibrary';
@@ -323,6 +325,9 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
     return true;
   }, [customOutDir, findOldCsvProject]);
 
+  // Incremented to list the folder again, e.g. after files have been renamed
+  const [listingVersion, setListingVersion] = useState(0);
+
   // List the current folder, then add its media files to the library in the background (this also finds files that have been moved)
   useEffect(() => {
     if (currentDir == null) return undefined;
@@ -375,7 +380,7 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
       abortController.abort();
       setIndexingStatus(undefined);
     };
-  }, [currentDir, importProject, refreshSummaries, refreshTags, t]);
+  }, [currentDir, importProject, listingVersion, refreshSummaries, refreshTags, t]);
 
   // Incremented to search again
   const [searchVersion, setSearchVersion] = useState(0);
@@ -454,9 +459,57 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
     { label: t('Rename in all videos...'), click: () => { renameTag(name); } },
   ]), [getCategoryMenuItem, onManageCategories, onRemoveMediaTag, renameTag, t]);
 
+  // Renames a video with its images (the first becomes the cover) and other files with the same name, after showing what will change
+  const renameMedia = useCallback(async (file: DirEntryFile, summary: MediaSummary | undefined) => {
+    if (listing == null || currentDir == null) return;
+    const oldStem = parse(file.name).name;
+    const newStem = await renameMediaDialog(oldStem);
+    if (newStem == null) return;
+
+    const { items, conflicts, otherVideos } = getMediaRenamePlan({ videoName: file.name, newStem, files: listing.files });
+    const renames = items.map(({ from, to }) => ({ from: join(currentDir, from), to: join(currentDir, to) }));
+    const displayItems = [...items];
+
+    // The project file can also be in the output folder
+    if (customOutDir != null) {
+      const projectPath = getSuffixedOutPath({ customOutDir, filePath: file.path, nameSuffix: 'proj.llc' });
+      if (dirname(projectPath) !== currentDir && await mainApi.pathExists(projectPath)) {
+        const to = getSuffixedOutPath({ customOutDir, filePath: join(currentDir, `${newStem}${parse(file.name).ext}`), nameSuffix: 'proj.llc' });
+        renames.push({ from: projectPath, to });
+        displayItems.push({ from: projectPath, to, kind: 'other' });
+        if (await mainApi.pathExists(to)) conflicts.add(to);
+      }
+    }
+
+    if (!await confirmMediaRenameDialog({ items: displayItems, conflicts, otherVideos })) return;
+
+    // Windows can't rename a file that is being played in the preview
+    setSelection(undefined);
+    setPreviewSegment(undefined);
+    const newPath = renames[0]!.to;
+    try {
+      await renameFiles(renames);
+    } catch (err) {
+      console.error('Failed to rename', err);
+      errorToast(`${t('Failed to rename')}: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    try {
+      if (summary != null) await mainApi.mediaLibrarySetMediaPath(summary.mediaId, newPath);
+    } catch (err) {
+      // The indexing finds it again by its fingerprint
+      console.error('Failed to update the path in the library', err);
+    }
+    setListingVersion((v) => v + 1);
+    setSearchVersion((v) => v + 1);
+    setSelection({ type: 'file', path: newPath });
+  }, [currentDir, customOutDir, listing, t]);
+
   // Files can't be tagged until they have been added to the library.
   // Don't add them here: the indexing only imports the project file of files that it adds itself
-  const showFileMenu = useCallback((summary: MediaSummary | undefined) => popupNativeMenu([
+  const showFileMenu = useCallback((file: DirEntryFile, summary: MediaSummary | undefined) => popupNativeMenu([
+    { label: t('Rename...'), click: () => { renameMedia(file, summary); } },
+    { type: 'separator' },
     { label: t('Add tags to the whole video...'), enabled: summary != null, click: () => { if (summary != null) onAddMediaTags(summary.mediaId); } },
     {
       label: t('Remove from the whole video'),
@@ -464,7 +517,7 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
       // & would be shown as a mnemonic
       submenu: (summary?.mediaTags ?? []).map((name) => ({ label: `#${name.replaceAll('&', '&&')}`, click: () => { if (summary != null) onRemoveMediaTag(summary.mediaId, name); } })),
     },
-  ]), [onAddMediaTags, onRemoveMediaTag, t]);
+  ]), [onAddMediaTags, onRemoveMediaTag, renameMedia, t]);
 
   const clearSearch = useCallback(() => {
     setSearchTags([]);
@@ -792,8 +845,8 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
                               setPreviewSegment(undefined);
                             }}
                             onDoubleClick={() => file.isMedia && onOpenMedia({ path: file.path })}
-                            onContextMenu={() => { if (file.isMedia) showFileMenu(summary); }}
-                            title={file.isMedia ? t('Double click to open. Right click to add tags') : undefined}
+                            onContextMenu={() => { if (file.isMedia) showFileMenu(file, summary); }}
+                            title={file.isMedia ? t('Double click to open. Right click to rename or add tags') : undefined}
                             style={file.isMedia ? undefined : { opacity: 0.5 }}
                           >
                             <td style={{ wordBreak: 'break-all' }}>
