@@ -41,7 +41,7 @@ async function moveFile(from: string, to: string) {
   }
 }
 
-// Renames all the files or none. Nothing is overwritten.
+// Renames (or moves, also to another drive) all the files or none. Nothing is overwritten.
 // Goes through temporary names, so that files can swap names (e.g. -1 and -cover) and only the case can change
 export async function renameFiles(renames: { from: string, to: string }[]) {
   const fromPaths = new Set(renames.map(({ from }) => from.toLowerCase()));
@@ -54,17 +54,17 @@ export async function renameFiles(renames: { from: string, to: string }[]) {
   const done: { from: string, to: string }[] = [];
   try {
     for (const { from, temp } of withTemp) {
-      await rename(from, temp);
+      await moveFile(from, temp);
       done.push({ from, to: temp });
     }
     for (const { temp, to } of withTemp) {
-      await rename(temp, to);
+      await moveFile(temp, to);
       done.push({ from: temp, to });
     }
   } catch (err) {
     // Undo in reverse order
     for (const { from, to } of done.toReversed()) {
-      await rename(to, from).catch((undoErr: unknown) => console.error('Failed to undo rename', to, from, undoErr));
+      await moveFile(to, from).catch((undoErr: unknown) => console.error('Failed to undo rename', to, from, undoErr));
     }
     throw err;
   }

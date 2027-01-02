@@ -31,15 +31,10 @@ function getImageRank(stem: string) {
 }
 
 // The first image becomes the cover (`<new name>-cover`), the others `<new name>-1`, `-2` etc.
-// Other files (e.g. `-proj.llc`, subtitles) keep the part after the old name.
-// Returns the files whose name changes, the new names that are already taken by files that aren't renamed,
+// The files that belong to a video: its images (found by its code, the cover first), other files with the same name (e.g. `-proj.llc`),
 // and other videos with the same code (the images could belong to them)
-export function getMediaRenamePlan({ videoName, newStem, files }: {
-  videoName: string,
-  newStem: string,
-  files: { name: string, isMedia: boolean }[],
-}) {
-  const { stem: oldStem, ext: videoExt } = splitName(videoName);
+function getRelatedFiles({ videoName, files }: { videoName: string, files: { name: string, isMedia: boolean }[] }) {
+  const { stem: oldStem } = splitName(videoName);
   const code = getVideoCode(oldStem)?.toLowerCase();
 
   const hasOldStem = (stem: string) => stem === oldStem || stem.startsWith(`${oldStem}-`);
@@ -60,19 +55,53 @@ export function getMediaRenamePlan({ videoName, newStem, files }: {
       return rankA - rankB || numA - numB || compareNames(a, b);
     });
 
-  const items: RenameItem[] = [
-    { from: videoName, to: `${newStem}${videoExt}`, kind: 'video' as const },
-    ...images.map((name, i): RenameItem => ({ from: name, to: `${newStem}-${i === 0 ? 'cover' : i}${splitName(name).ext}`, kind: i === 0 ? 'cover' : 'image' })),
-    ...otherFiles
-      .filter((file) => !isImage(file.name) && hasOldStem(splitName(file.name).stem))
-      .map((file): RenameItem => ({ from: file.name, to: `${newStem}${file.name.slice(oldStem.length)}`, kind: 'other' })),
-  ].filter((item) => item.from !== item.to);
-
-  // Lower case, because Windows and macOS don't tell names apart by case
-  const renamed = new Set(items.map((item) => item.from.toLowerCase()));
-  const conflicts = new Set(items.filter((item) => !renamed.has(item.to.toLowerCase()) && files.some((file) => file.name.toLowerCase() === item.to.toLowerCase())).map((item) => item.to));
+  const others = otherFiles.filter((file) => !isImage(file.name) && hasOldStem(splitName(file.name).stem)).map((file) => file.name);
 
   const otherVideos = code == null ? [] : files.filter((file) => file.isMedia && file.name !== videoName && hasCode(splitName(file.name).stem)).map((file) => file.name);
 
+  return { images, others, otherVideos };
+}
+
+// Lower case, because Windows and macOS don't tell names apart by case
+const hasName = (names: string[], name: string) => names.some((n) => n.toLowerCase() === name.toLowerCase());
+
+// Other files (e.g. `-proj.llc`, subtitles) keep the part after the old name.
+// Returns the files whose name changes, the new names that are already taken by files that aren't renamed,
+// and other videos with the same code (the images could belong to them)
+export function getMediaRenamePlan({ videoName, newStem, files }: {
+  videoName: string,
+  newStem: string,
+  files: { name: string, isMedia: boolean }[],
+}) {
+  const { stem: oldStem, ext: videoExt } = splitName(videoName);
+  const { images, others, otherVideos } = getRelatedFiles({ videoName, files });
+
+  const items: RenameItem[] = [
+    { from: videoName, to: `${newStem}${videoExt}`, kind: 'video' as const },
+    ...images.map((name, i): RenameItem => ({ from: name, to: `${newStem}-${i === 0 ? 'cover' : i}${splitName(name).ext}`, kind: i === 0 ? 'cover' : 'image' })),
+    ...others.map((name): RenameItem => ({ from: name, to: `${newStem}${name.slice(oldStem.length)}`, kind: 'other' })),
+  ].filter((item) => item.from !== item.to);
+
+  const renamed = items.map((item) => item.from);
+  const fileNames = files.map((file) => file.name);
+  const conflicts = new Set(items.filter((item) => !hasName(renamed, item.to) && hasName(fileNames, item.to)).map((item) => item.to));
+
+  return { items, conflicts, otherVideos };
+}
+
+// The video and its files keep their names. Returns them, the names that are already taken in the destination folder,
+// and other videos with the same code (the images could belong to them)
+export function getMediaMovePlan({ videoName, files, destFileNames }: {
+  videoName: string,
+  files: { name: string, isMedia: boolean }[],
+  destFileNames: string[],
+}) {
+  const { images, others, otherVideos } = getRelatedFiles({ videoName, files });
+  const items: { name: string, kind: RenameItem['kind'] }[] = [
+    { name: videoName, kind: 'video' },
+    ...images.map((name, i) => ({ name, kind: i === 0 ? 'cover' as const : 'image' as const })),
+    ...others.map((name) => ({ name, kind: 'other' as const })),
+  ];
+  const conflicts = new Set(items.filter((item) => hasName(destFileNames, item.name)).map((item) => item.name));
   return { items, conflicts, otherVideos };
 }

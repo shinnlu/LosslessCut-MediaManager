@@ -1,7 +1,7 @@
 // eslint-disable-next-line import-js/no-extraneous-dependencies
 import { test, expect } from 'vitest';
 
-import { getMediaRenamePlan, getVideoCode } from './renameMedia';
+import { getMediaMovePlan, getMediaRenamePlan, getVideoCode } from './renameMedia';
 
 
 const toFiles = (names: string[]) => names.map((name) => ({ name, isMedia: /\.(mp4|mkv)$/i.test(name) }));
@@ -90,4 +90,25 @@ test('only changing the case is not a conflict', () => {
   const result = plan('ald-123 a.mp4', 'ALD-123 a', ['ald-123 a.mp4']);
   expect(renames(result)).toStrictEqual([['ald-123 a.mp4', 'ALD-123 a.mp4']]);
   expect(result.conflicts.size).toBe(0);
+});
+
+test('moves the video with its images and project file', () => {
+  const result = getMediaMovePlan({
+    videoName: 'ALD-123 出遊影片.mp4',
+    files: toFiles(['ALD-123 出遊影片.mp4', 'ALD-123 出遊影片-1.jpg', 'ALD-123 出遊影片-cover.jpg', 'ALD-123 出遊影片-proj.llc', 'ALD-123 other.mp4', 'ALD-124 x.jpg']),
+    destFileNames: [],
+  });
+  expect(result.items).toStrictEqual([
+    { name: 'ALD-123 出遊影片.mp4', kind: 'video' },
+    { name: 'ALD-123 出遊影片-cover.jpg', kind: 'cover' },
+    { name: 'ALD-123 出遊影片-1.jpg', kind: 'image' },
+    { name: 'ALD-123 出遊影片-proj.llc', kind: 'other' },
+  ]);
+  expect(result.conflicts.size).toBe(0);
+  expect(result.otherVideos).toStrictEqual(['ALD-123 other.mp4']);
+});
+
+test('reports names that are taken in the destination folder', () => {
+  const result = getMediaMovePlan({ videoName: 'ALD-123 a.mp4', files: toFiles(['ALD-123 a.mp4', 'ALD-123 a-cover.jpg']), destFileNames: ['ald-123 A-COVER.jpg', 'other.jpg'] });
+  expect([...result.conflicts]).toStrictEqual(['ALD-123 a-cover.jpg']);
 });

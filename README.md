@@ -37,6 +37,8 @@ Moved a video to another subfolder, or renamed it? No problem: it's recognized b
 
 Rename a video right from the file list, and its pictures and project file are renamed with it. Pictures are found by the code at the start of the name (like `ALD-123` in `ALD-123 Trip.mp4`), even when the rest of their name is different. The first one becomes the cover (`-cover`) and the others are numbered `-1`, `-2`, and so on. You see every change before anything is renamed.
 
+Moving works the same way: cut a video, paste it into another folder, and its pictures and project file move with it.
+
 ### Every folder has its own database
 
 The database lives inside the folder you choose, and covers only that folder and its subfolders. Keep family videos and work footage completely separate, with no tags or search results getting mixed up. To switch, just choose another folder.

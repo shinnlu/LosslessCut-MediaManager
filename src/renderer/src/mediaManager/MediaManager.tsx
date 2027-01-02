@@ -14,13 +14,13 @@ import TextInput from '../components/TextInput';
 import mainApi from '../mainApi';
 import { confirmMediaRenameDialog, renameMediaDialog, showOpenDialog } from '../dialogs';
 import { renameFiles } from '../util/moveFiles';
-import { getMediaRenamePlan } from './renameMedia';
+import { getMediaMovePlan, getMediaRenamePlan } from './renameMedia';
 import { errorToast } from '../swal';
 import { formatDuration } from '../util/duration';
 import { getSuffixedOutPath } from '../util';
 import { readEdlFile } from '../edlStore';
 import type useOldCsvProjects from '../hooks/useOldCsvProjects';
-import { basename, dirname, join, parse, relative, sep } from '../util/path';
+import { basename, dirname, join, parse, relative, resolve, sep } from '../util/path';
 import { isDirectory, listDirectory } from '../util/mediaLibrary';
 import { toLibrarySegments } from './librarySave';
 import type { DirEntryFile, DirListing } from '../util/mediaLibrary';
@@ -71,12 +71,13 @@ function TagChips({ tags, mediaTags, onContextMenu }: { tags: string[], mediaTag
   return <>{mediaTags?.map((tag) => renderChip(tag, true))}{tags.map((tag) => renderChip(tag, false))}</>;
 }
 
-function DirTreeNode({ path, name, depth, currentDir, onNavigate }: {
+function DirTreeNode({ path, name, depth, currentDir, onNavigate, onContextMenu }: {
   path: string,
   name: string,
   depth: number,
   currentDir: string,
   onNavigate: (path: string) => void,
+  onContextMenu: (path: string) => void,
 }) {
   const [userExpanded, setUserExpanded] = useState(depth === 0);
   // Folders that contain the current folder are always expanded, so that it's shown
@@ -101,6 +102,7 @@ function DirTreeNode({ path, name, depth, currentDir, onNavigate }: {
         className={[styles['treeItem'], ...(active ? [styles['treeItemActive']] : [])].join(' ')}
         style={{ paddingLeft: `${0.3 + depth}em` }}
         onClick={() => onNavigate(path)}
+        onContextMenu={() => onContextMenu(path)}
         role="treeitem"
         aria-selected={active}
         aria-expanded={expanded}
@@ -111,7 +113,7 @@ function DirTreeNode({ path, name, depth, currentDir, onNavigate }: {
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span>
       </div>
       {expanded && children?.map((child) => (
-        <DirTreeNode key={child.path} path={child.path} name={child.name} depth={depth + 1} currentDir={currentDir} onNavigate={onNavigate} />
+        <DirTreeNode key={child.path} path={child.path} name={child.name} depth={depth + 1} currentDir={currentDir} onNavigate={onNavigate} onContextMenu={onContextMenu} />
       ))}
     </>
   );
@@ -215,6 +217,8 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
   const [listingError, setListingError] = useState<string>();
   const [summaries, setSummaries] = useState<Map<string, MediaSummary>>(() => new Map());
   const [showAllFiles, setShowAllFiles] = useState(false);
+  // The video that has been cut, to be pasted (moved) into another folder
+  const [cutFile, setCutFile] = useState<DirEntryFile>();
   const [indexingStatus, setIndexingStatus] = useState<string>();
   // What is shown in the preview panel
   const [selection, setSelection] = useState<{ type: 'file', path: string } | { type: 'result', result: SearchResult }>();
@@ -260,6 +264,8 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
     if (canceled || dir == null) return;
     setRootDir(dir);
     setCurrentDir(dir);
+    // Each folder has its own library
+    setCutFile(undefined);
     configStore.set('mediaManagerLastDir', dir);
   }, [rootDir, t]);
 
@@ -505,10 +511,84 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
     setSelection({ type: 'file', path: newPath });
   }, [currentDir, customOutDir, listing, t]);
 
+  // Moves the video that has been cut, with its images and other files with the same name, after showing what will be moved
+  const pasteFile = useCallback(async (destDir: string) => {
+    if (cutFile == null) return;
+    const sourceDir = dirname(cutFile.path);
+    if (resolve(sourceDir).toLowerCase() === resolve(destDir).toLowerCase()) {
+      errorToast(t('The file is already in this folder'));
+      return;
+    }
+
+    // Listed again, because the files may have changed since the video was cut
+    let sourceListing: DirListing;
+    let destListing: DirListing;
+    try {
+      [sourceListing, destListing] = await Promise.all([listDirectory(sourceDir), listDirectory(destDir)]);
+    } catch (err) {
+      console.error('Failed to list folders', err);
+      errorToast(t('Failed to move files'));
+      return;
+    }
+    if (sourceListing.files.every((file) => file.name !== cutFile.name)) {
+      errorToast(t('The file that was cut no longer exists'));
+      setCutFile(undefined);
+      return;
+    }
+
+    const { items, conflicts, otherVideos } = getMediaMovePlan({
+      videoName: cutFile.name,
+      files: sourceListing.files,
+      // Hidden files (e.g. .losslesscut) aren't listed, but they can't be overwritten either: renameFiles checks again
+      destFileNames: [...destListing.files, ...destListing.dirs].map((entry) => entry.name),
+    });
+    const moves = items.map(({ name, kind }) => ({ from: join(sourceDir, name), to: join(destDir, name), kind }));
+    const confirmed = await confirmMediaRenameDialog({
+      items: moves.map(({ from, to, kind }) => ({ from: basename(from), to, kind })),
+      conflicts: new Set([...conflicts].map((name) => join(destDir, name))),
+      otherVideos,
+      destDir,
+    });
+    if (!confirmed) return;
+
+    // Windows can't move a file that is being played in the preview
+    if (selection?.type === 'file' && selection.path === cutFile.path) {
+      setSelection(undefined);
+      setPreviewSegment(undefined);
+    }
+    let mediaId: number | undefined;
+    try {
+      mediaId = (await mainApi.mediaLibraryGetMediaByPath(cutFile.path))?.id;
+    } catch (err) {
+      console.error('Failed to look up the file in the library', err);
+    }
+    try {
+      await renameFiles(moves);
+    } catch (err) {
+      console.error('Failed to move files', err);
+      errorToast(`${t('Failed to move files')}: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    try {
+      if (mediaId != null) await mainApi.mediaLibrarySetMediaPath(mediaId, moves[0]!.to);
+    } catch (err) {
+      // It's found again by its fingerprint when its folder is opened
+      console.error('Failed to update the path in the library', err);
+    }
+    setCutFile(undefined);
+    setListingVersion((v) => v + 1);
+    setSearchVersion((v) => v + 1);
+  }, [cutFile, selection, t]);
+
+  const showPasteMenu = useCallback((destDir: string) => popupNativeMenu([
+    { label: cutFile != null ? t('Paste {{name}}', { name: cutFile.name.replaceAll('&', '&&') }) : t('Paste'), enabled: cutFile != null, click: () => { pasteFile(destDir); } },
+  ]), [cutFile, pasteFile, t]);
+
   // Files can't be tagged until they have been added to the library.
   // Don't add them here: the indexing only imports the project file of files that it adds itself
   const showFileMenu = useCallback((file: DirEntryFile, summary: MediaSummary | undefined) => popupNativeMenu([
     { label: t('Rename...'), click: () => { renameMedia(file, summary); } },
+    { label: t('Cut'), click: () => setCutFile(file) },
     { type: 'separator' },
     { label: t('Add tags to the whole video...'), enabled: summary != null, click: () => { if (summary != null) onAddMediaTags(summary.mediaId); } },
     {
@@ -731,7 +811,7 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
       <div className={styles['body']}>
         <div className={styles['tree']} role="tree">
           {rootDir != null && currentDir != null && (
-            <DirTreeNode key={rootDir} path={rootDir} name={basename(rootDir) || rootDir} depth={0} currentDir={currentDir} onNavigate={navigate} />
+            <DirTreeNode key={rootDir} path={rootDir} name={basename(rootDir) || rootDir} depth={0} currentDir={currentDir} onNavigate={navigate} onContextMenu={showPasteMenu} />
           )}
         </div>
 
@@ -805,7 +885,7 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
                   </span>
                 ))}
               </div>
-              <div className={styles['list']}>
+              <div className={styles['list']} onContextMenu={() => { if (currentDir != null) showPasteMenu(currentDir); }}>
                 {rootDir == null && (
                   <div className={styles['empty']}>
                     <Button style={{ padding: '.4em 1.5em' }} onClick={chooseRootDir}>{t('Choose folder')}</Button>
@@ -825,7 +905,13 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
                     </thead>
                     <tbody>
                       {listing.dirs.map((dir) => (
-                        <tr key={dir.path} className={styles['row']} onDoubleClick={() => navigate(dir.path)} title={t('Double click to open the folder')}>
+                        <tr
+                          key={dir.path}
+                          className={styles['row']}
+                          onDoubleClick={() => navigate(dir.path)}
+                          onContextMenu={(e) => { e.stopPropagation(); showPasteMenu(dir.path); }}
+                          title={t('Double click to open the folder. Right click to paste')}
+                        >
                           <td><FaFolder style={{ color: 'var(--amber-9)', marginRight: '.4em', verticalAlign: 'middle' }} />{dir.name}</td>
                           <td />
                           <td />
@@ -845,9 +931,14 @@ export default function MediaManager({ onOpenMedia, onClose, onMergeSegments, on
                               setPreviewSegment(undefined);
                             }}
                             onDoubleClick={() => file.isMedia && onOpenMedia({ path: file.path })}
-                            onContextMenu={() => { if (file.isMedia) showFileMenu(file, summary); }}
+                            onContextMenu={(e) => {
+                              // Other files are like empty space: their menu is the one of the folder
+                              if (!file.isMedia) return;
+                              e.stopPropagation();
+                              showFileMenu(file, summary);
+                            }}
                             title={file.isMedia ? t('Double click to open. Right click to rename or add tags') : undefined}
-                            style={file.isMedia ? undefined : { opacity: 0.5 }}
+                            style={file.isMedia && cutFile?.path !== file.path ? undefined : { opacity: 0.5 }}
                           >
                             <td style={{ wordBreak: 'break-all' }}>
                               {file.isMedia ? <FaFileVideo style={{ marginRight: '.4em', verticalAlign: 'middle', color: 'var(--cyan-9)' }} /> : <FaFile style={{ marginRight: '.4em', verticalAlign: 'middle' }} />}

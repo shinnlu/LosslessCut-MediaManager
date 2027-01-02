@@ -609,15 +609,30 @@ export async function renameMediaDialog(stem: string) {
   return newStem === stem ? undefined : newStem;
 }
 
-// Shows which files will be renamed, and to what. Returns true if the user wants to rename them
-export async function confirmMediaRenameDialog({ items, conflicts, otherVideos }: {
+// Shows which files will be renamed or moved, and to what. Returns true if the user wants to go on.
+// destDir: the folder that the files are moved to, if they are moved
+export async function confirmMediaRenameDialog({ items, conflicts, otherVideos, destDir }: {
   items: { from: string, to: string, kind: 'video' | 'cover' | 'image' | 'other' }[],
   conflicts: ReadonlySet<string>,
   otherVideos: string[],
+  destDir?: string | undefined,
 }) {
   const canRename = conflicts.size === 0;
-  const { isConfirmed } = await getSwal().ReactSwal.fire({
+  const texts = destDir != null ? {
+    title: i18n.t('Move {{count}} files to {{folder}}', { count: items.length, folder: destDir }),
+    from: i18n.t('File'),
+    to: i18n.t('Moved to'),
+    conflict: i18n.t('Some of these files already exist in the destination folder. Nothing will be moved.'),
+    confirm: i18n.t('Move'),
+  } : {
     title: i18n.t('Rename {{count}} files', { count: items.length }),
+    from: i18n.t('Current name'),
+    to: i18n.t('New name'),
+    conflict: i18n.t('Some new names are already taken by other files. Nothing will be renamed.'),
+    confirm: i18n.t('Rename'),
+  };
+  const { isConfirmed } = await getSwal().ReactSwal.fire({
+    titleText: texts.title,
     width: '50em',
     html: (
       <div style={{ textAlign: 'left', fontSize: '.9em' }}>
@@ -627,11 +642,11 @@ export async function confirmMediaRenameDialog({ items, conflicts, otherVideos }
             {i18n.t('Other videos have the same code, so some of these images may belong to them: {{names}}', { names: otherVideos.join(', ') })}
           </div>
         )}
-        {!canRename && <div style={{ color: dangerColor, marginBottom: '.5em' }}>{i18n.t('Some new names are already taken by other files. Nothing will be renamed.')}</div>}
+        {!canRename && <div style={{ color: dangerColor, marginBottom: '.5em' }}>{texts.conflict}</div>}
         <div style={{ maxHeight: '50vh', overflowY: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead>
-              <tr><th style={{ textAlign: 'left' }}>{i18n.t('Current name')}</th><th /><th style={{ textAlign: 'left' }}>{i18n.t('New name')}</th><th /></tr>
+              <tr><th style={{ textAlign: 'left' }}>{texts.from}</th><th /><th style={{ textAlign: 'left' }}>{texts.to}</th><th /></tr>
             </thead>
             <tbody>
               {items.map(({ from, to, kind }) => (
@@ -649,7 +664,7 @@ export async function confirmMediaRenameDialog({ items, conflicts, otherVideos }
     ),
     showConfirmButton: canRename,
     showCancelButton: true,
-    confirmButtonText: i18n.t('Rename'),
+    confirmButtonText: texts.confirm,
     cancelButtonText: i18n.t(canRename ? 'Cancel' : 'OK'),
     focusConfirm: true,
   });

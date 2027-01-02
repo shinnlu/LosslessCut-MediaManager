@@ -1089,7 +1089,7 @@
   "This folder is empty": "此資料夾是空的",
   "Name": "名稱",
   "Size": "大小",
-  "Double click to open the folder": "雙擊開啟資料夾",
+  "Double click to open the folder. Right click to paste": "雙擊開啟資料夾，按右鍵可貼上",
   "Double click to open. Right click to rename or add tags": "雙擊開啟，按右鍵可改名或加上標籤",
   "Show all files": "顯示所有檔案",
   "Indexing {{done}} / {{total}}": "建立索引中 {{done}} / {{total}}",
@@ -1181,5 +1181,10 @@
   "Other videos have the same code, so some of these images may belong to them: {{names}}": "有其他影片的編號相同，部分圖片可能屬於它們：{{names}}",
   "Rename {{count}} files_other": "改名 {{count}} 個檔案",
   "Rename...": "改名…",
-  "Some new names are already taken by other files. Nothing will be renamed.": "部分新檔名已被其他檔案使用，不會改名任何檔案。"
+  "Some new names are already taken by other files. Nothing will be renamed.": "部分新檔名已被其他檔案使用，不會改名任何檔案。",
+  "Move {{count}} files to {{folder}}_other": "移動 {{count}} 個檔案到 {{folder}}",
+  "Moved to": "移到",
+  "Paste {{name}}": "貼上 {{name}}",
+  "Some of these files already exist in the destination folder. Nothing will be moved.": "目的資料夾已有部分同名檔案，不會移動任何檔案。",
+  "The file that was cut no longer exists": "剪下的檔案已經不存在"
 }
